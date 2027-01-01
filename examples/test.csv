@@ -1,0 +1,5 @@
+patient_id,age,heart_rate,discharge_code,label
+p2,72,104,D2,1
+p9,63,86,D1,0
+p10,71,109,D2,1
+p11,58,81,D1,0
