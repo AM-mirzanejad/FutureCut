@@ -132,9 +132,45 @@ class _FileScan:
             m = IGNORE_RE.search(line)
             if m:
                 self.ignored.setdefault(i, set()).add(m.group(1))
+        lower = source.lower()
+        self.has_evaluation = bool(re.search(
+            r"train_test_split|cross_val|\.score\(|accuracy_score|"
+            r"roc_auc|mean_squared|classification_report|\.evaluate\(",
+            lower))
+        self.has_test_score = bool(re.search(
+            r"score\([^)]*test|accuracy[^\n]*test|test[^\n]*accuracy",
+            lower))
+        self.class_lines: set[int] = set()
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef):
+                    end = getattr(node, "end_lineno", node.lineno)
+                    self.class_lines.update(range(node.lineno, end + 1))
 
     def add(self, rule, severity, line, title, evidence, fix, trace=""):
         if rule in self.ignored.get(line, set()):
+            return
+        # Context gates from 10-project validation (precision round 2):
+        # library-internal estimator code and no-evaluation demos are not
+        # end-user pipelines.
+        if rule in ("FC012", "FC017", "FC041") and line in self.class_lines:
+            return
+        if rule == "FC041" and not self.has_evaluation \
+                and len(self.lines) > 40:
+            return
+        if rule == "FC002" and not self.has_evaluation \
+                and len(self.lines) > 40 \
+                and ("bfill" in evidence or "backfill" in evidence
+                     or "interpolate" in evidence):
+            return
+        if rule == "FC023" and self.has_test_score:
+            return  # labelled train-vs-test diagnostic
+        if rule == "FC003" and severity == "medium" \
+                and not self.has_evaluation and len(self.lines) > 40:
             return
         self.findings.append(Finding(
             rule=rule, severity=severity, path=self.path,
@@ -191,7 +227,9 @@ class _FileScan:
                                           ast.dump(node.targets[0])) \
                         and not re.search(
                             r"metric|loss|score|eval|stim|marker|event",
-                            ast.dump(node.targets[0]).lower()):
+                            ast.dump(node.targets[0]).lower()) \
+                        and isinstance(node.value, (ast.BinOp, ast.Call,
+                                                    ast.Compare, ast.IfExp)):
                     self.add(
                         "FC028", "high", node.lineno,
                         "Feature column computed from the target column",
@@ -375,7 +413,11 @@ class _FileScan:
                         "measures recognition, not generalization. Use "
                         "GroupShuffleSplit / StratifiedGroupKFold with groups=.",
                     )
-                time_hint = _hint_in(TIME_HINTS, lower)
+                time_hint = _hint_in(
+                    TIME_HINTS,
+                    "\n".join(ln for ln in lower.splitlines()
+                              if not ln.strip().startswith(
+                                  ("import ", "from "))))
                 if time_hint and not shuffle_off and not group_hint:
                     self.add(
                         "FC010", "medium", line,
@@ -386,12 +428,15 @@ class _FileScan:
                     )
 
             # FC012: whole-recording normalization before the window cut.
-            if name in ("zscore", "detrend") or (
+            axis_kw = _keyword(call, "axis")
+            per_trial = isinstance(axis_kw, ast.Constant) \
+                and axis_kw.value in (-1, 1, 2)
+            if not per_trial and (name in ("zscore", "detrend") or (
                 name in ("mean", "std") and receiver
                 and any(s > line for s in slice_lines)
                 and not any(s < line for s in slice_lines)
                 and re.search(rf"{re.escape(receiver)}\s*[-/]", self.snippet(line))
-            ):
+            )):
                 self.add(
                     "FC012", "high" if any(s > line for s in slice_lines) else "medium",
                     line,
@@ -438,7 +483,11 @@ class _FileScan:
             # FC016: model/hyperparameter selection scored on test or full data.
             if name in ("cross_val_score", "cross_validate") and not any(
                 "train" in a.lower() for a in args
-            ) and first_split is not None and line > first_split:
+            ) and first_split is not None and line > first_split \
+                    and any(a in ("X", "df", "data", "features", "X_all")
+                            for a in args) \
+                    and "Pipeline" not in self.snippet(line) \
+                    and "TimeSeriesSplit" not in self.snippet(line):
                 self.add(
                     "FC016", "medium", line,
                     "Cross-validation run on the full dataset after splitting",
@@ -869,7 +918,11 @@ class _FileScan:
                     # require aggregation in same statement chain
                     stmt = self.snippet(line)
                     if any(a in stmt for a in (".mean(", ".sum(", ".max(",
-                                               ".min(", ".std(")):
+                                               ".min(", ".std(")) \
+                            and not re.search(
+                                r"ema|rsi|macd|drawdown|indicator|plot|"
+                                r"heatmap|stochastic|bollinger",
+                                stmt.lower()):
                         self.add("FC040", "high", line,
                                  "Unshifted rolling aggregate of the target "
                                  "includes the current row",
