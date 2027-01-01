@@ -6,6 +6,7 @@
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen)](pyproject.toml)
+[![PyPI](https://img.shields.io/pypi/v/futurecut)](https://pypi.org/project/futurecut/)
 
 FutureCut audits ML code, notebooks and train/test splits for data leakage —
 with a causality-first focus on signal and time-series pipelines, where the
@@ -30,7 +31,7 @@ It ships as one audit engine with every surface ML people actually use:
 ## 60-second tour
 
 ```bash
-pip install git+https://github.com/AM-mirzanejad/FutureCut
+pip install futurecut
 futurecut demo          # scan a planted leaky pipeline
 futurecut scan .        # scan your repo
 futurecut scan https://github.com/owner/repo   # scan any public repo, no clone
@@ -88,7 +89,7 @@ catch exactly this class of leak, plus the classic ones.
 
 | Surface | Command |
 |---|---|
-| CLI | `pip install git+https://github.com/AM-mirzanejad/FutureCut` |
+| CLI | `pip install futurecut` |
 | Agent Skill | `npx skills add AM-mirzanejad/FutureCut` |
 | GitHub Action | `uses: AM-mirzanejad/FutureCut@v0.4.0` |
 | pre-commit | see snippet below |
@@ -224,7 +225,7 @@ That is a bug we want: open a false-positive issue with a minimal snippet.
 
 ## Roadmap
 
-- [ ] PyPI release (`pip install futurecut`, `uvx futurecut scan .`)
+- [x] PyPI release (`pip install futurecut`, `uvx futurecut scan .`)
 - [x] Conservative `--fix` for mechanical cases
 - [ ] VS Code Marketplace + GitHub Action Marketplace listings
 - [x] Scan study: causality-leak rate across public signal/time-series repos ([docs/study.md](docs/study.md))

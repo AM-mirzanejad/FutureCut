@@ -4,7 +4,7 @@ Sequenced by leverage. PyPI first: MCP Registry and awesome-python judge
 by package presence/downloads.
 
 ## Prerequisite (maintainer, one-time)
-- [ ] PyPI pending publisher for `futurecut` → releases publish automatically
+- [x] PyPI pending publisher for `futurecut` → releases publish automatically
 - [ ] GitHub Pages (main, /docs) → playground live
 - [ ] Repo social preview upload (docs/social-preview.png)
 - [ ] Pin FutureCut on the profile

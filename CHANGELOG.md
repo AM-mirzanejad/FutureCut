@@ -3,6 +3,10 @@
 All notable changes to FutureCut are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com); versions follow SemVer.
 
+## [0.4.1] - 2027-01-01
+### Added
+- First PyPI release via trusted publishing: `pip install futurecut`.
+
 ## [0.4.0] - 2027-01-01
 ### Added
 - Rules FC021–FC033 from the leakage-taxonomy literature: expanding stats
