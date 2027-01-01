@@ -159,6 +159,11 @@ class _FileScan:
         # end-user pipelines.
         if rule in ("FC012", "FC017", "FC041") and line in self.class_lines:
             return
+        if rule == "FC012" and not self.has_evaluation and len(self.lines) > 40:
+            return
+        if rule in ("FC003", "FC022", "FC025") and severity == "medium" \
+                and not self.has_evaluation and len(self.lines) > 40:
+            return
         if rule == "FC041" and not self.has_evaluation \
                 and len(self.lines) > 40:
             return
@@ -171,6 +176,9 @@ class _FileScan:
             return  # labelled train-vs-test diagnostic
         if rule == "FC003" and severity == "medium" \
                 and not self.has_evaluation and len(self.lines) > 40:
+            return
+        if rule in ("FC017", "FC037") and not self.has_evaluation \
+                and len(self.lines) > 40:
             return
         self.findings.append(Finding(
             rule=rule, severity=severity, path=self.path,
@@ -229,7 +237,10 @@ class _FileScan:
                             r"metric|loss|score|eval|stim|marker|event",
                             ast.dump(node.targets[0]).lower()) \
                         and isinstance(node.value, (ast.BinOp, ast.Call,
-                                                    ast.Compare, ast.IfExp)):
+                                                    ast.Compare, ast.IfExp)) \
+                        and re.search(
+                            r"\[\s*'(label|target|y_true|outcome)'\s*\]",
+                            self.snippet(node.lineno)):
                     self.add(
                         "FC028", "high", node.lineno,
                         "Feature column computed from the target column",
@@ -379,6 +390,9 @@ class _FileScan:
 
             # FC009: fitting on test data, or refitting on full X after split.
             positional = _arg_names(call)
+            if name == "fit" and ("validation_data" in self.snippet(line)
+                                  or "eval_set" in self.snippet(line)):
+                positional = []  # FC008 covers test-as-validation
             if name == "fit" and any(
                     re.search(r"(?<![a-z])test(?![a-z])|_test$|^test_", a.lower())
                     and "test_input" not in a.lower()
@@ -416,7 +430,9 @@ class _FileScan:
                 time_hint = _hint_in(
                     TIME_HINTS,
                     "\n".join(ln for ln in lower.splitlines()
-                              if not ln.strip().startswith(
+                              if ("[" in ln or "column" in ln
+                                  or "sort_values" in ln)
+                              and not ln.strip().startswith(
                                   ("import ", "from "))))
                 if time_hint and not shuffle_off and not group_hint:
                     self.add(
@@ -431,7 +447,8 @@ class _FileScan:
             axis_kw = _keyword(call, "axis")
             per_trial = isinstance(axis_kw, ast.Constant) \
                 and axis_kw.value in (-1, 1, 2)
-            if not per_trial and (name in ("zscore", "detrend") or (
+            if not per_trial and any(s > line for s in slice_lines) \
+                    and (name in ("zscore", "detrend") or (
                 name in ("mean", "std") and receiver
                 and any(s > line for s in slice_lines)
                 and not any(s < line for s in slice_lines)
@@ -487,6 +504,10 @@ class _FileScan:
                     and any(a in ("X", "df", "data", "features", "X_all")
                             for a in args) \
                     and "Pipeline" not in self.snippet(line) \
+                    and "nested" not in self.source.lower() \
+                    and not re.search(r"TimeSeriesSplit|RepeatedKFold|"
+                                      r"StratifiedKFold|GroupKFold",
+                                      self.snippet(line)) \
                     and "TimeSeriesSplit" not in self.snippet(line):
                 self.add(
                     "FC016", "medium", line,
@@ -572,7 +593,8 @@ class _FileScan:
                 )
 
             # FC022: preprocessing fitted before CV/search on full data.
-            if fit_like and kind and any(
+            if fit_like and kind and not any(
+                "train" in a.lower() for a in args) and any(
                 _call_name(c) in ("cross_val_score", "cross_validate",
                                   "GridSearchCV", "RandomizedSearchCV")
                 and c.lineno > line for c in calls
@@ -617,7 +639,9 @@ class _FileScan:
                 )
 
             # FC027: Keras validation_split.
-            if _keyword(call, "validation_split") is not None:
+            if name == "fit" and _keyword(call, "validation_split") is not None \
+                    and "shuffle" not in self.source[:self.source.find(
+                        self.snippet(line))].lower()[-2000:]:
                 self.add(
                     "FC027", "medium", line,
                     "validation_split carves validation from ordered data",
@@ -851,9 +875,10 @@ class _FileScan:
                              "qcut bin edges from all rows before the split",
                              self.snippet(line),
                              "Fit bin edges on train, apply to test.")
-                elif name == "fillna" and any(
-                        _call_name(s) in ("mean", "median", "mode")
-                        for s in ast.walk(call) if isinstance(s, ast.Call)):
+                elif name == "fillna" and "train" not in self.snippet(
+                        line).lower() and call.args and isinstance(
+                        call.args[0], ast.Call) and _call_name(
+                        call.args[0]) in ("mean", "median", "mode"):
                     self.add("FC037", "medium", line,
                              "fillna with a global statistic before the split",
                              self.snippet(line),
@@ -912,6 +937,9 @@ class _FileScan:
                              "Impute from features only, fitted on train.")
             # FC040 unshifted rolling of target
             if name in ("rolling", "expanding", "ewm", "cumsum"):
+                stmt0 = self.snippet(line)
+                if not re.search(r"\[\s*['\"][^'\"]+['\"]\s*\]\s*=", stmt0):
+                    pass  # not a feature-column assignment: causal indicator
                 dump = ast.dump(call).lower()
                 if any(h in dump for h in target_hint) and \
                         "shift" not in self.snippet(line):
@@ -921,8 +949,11 @@ class _FileScan:
                                                ".min(", ".std(")) \
                             and not re.search(
                                 r"ema|rsi|macd|drawdown|indicator|plot|"
-                                r"heatmap|stochastic|bollinger",
-                                stmt.lower()):
+                                r"heatmap|stochastic|bollinger|trix",
+                                stmt.lower()) \
+                            and re.search(
+                                r"\[\s*['\"][^'\"]+['\"]\s*\]\s*=",
+                                stmt):
                         self.add("FC040", "high", line,
                                  "Unshifted rolling aggregate of the target "
                                  "includes the current row",
@@ -934,7 +965,9 @@ class _FileScan:
                     "best_score_", "best_value") and re.search(
                     r"print|return|report|score\s*=|accuracy|final",
                     self.snippet(node.lineno)) and "assert" not in \
-                    self.snippet(node.lineno):
+                    self.snippet(node.lineno) and not re.search(
+                    r"cv score|cross.?val|best cv",
+                    self.snippet(node.lineno), re.I):
                 self.add("FC038", "high", node.lineno,
                          f"{node.attr} is a selection score, not a "
                          "generalization estimate",
@@ -957,6 +990,13 @@ class _FileScan:
 def scan_source(path: str, source: str,
                 known_wrappers: set[str] | None = None) -> list[Finding]:
     findings = _FileScan(path, source, known_wrappers=known_wrappers).run()
+    # Per-line priority: FC008 beats FC009/FC039 duplicates; FC022 beats FC003.
+    lines_with = {}
+    for f in findings:
+        lines_with.setdefault((f.path, f.line), set()).add(f.rule)
+    findings = [f for f in findings if not (
+        (f.rule in ("FC009",) and "FC008" in lines_with[(f.path, f.line)])
+        or (f.rule == "FC003" and "FC022" in lines_with[(f.path, f.line)]))]
     seen, unique = set(), []
     in_tests = "/tests/" in path or "/test_" in path or path.endswith("_test.py")
     for f in findings:
@@ -1013,7 +1053,7 @@ def scan_notebook(path: Path) -> list[Finding]:
         findings.append(f)
     if counts != sorted(counts):
         findings.append(Finding(
-            rule="FC011", severity="medium", path=str(path), line=0,
+            rule="FC011", severity="low", path=str(path), line=0,
             title="Notebook cells were not executed top to bottom",
             evidence=f"execution_count order: {counts[:12]}",
             fix="Restart the kernel and Run All. Saved outputs that a fresh "
@@ -1069,7 +1109,8 @@ def scan_markdown(path: Path) -> list[Finding]:
     except OSError:
         return []
     findings: list[Finding] = []
-    for match in re.finditer(r"```(?:python|py)\n(.*?)```", text, re.S):
+    for match in re.finditer(
+            r"```(?:python|py|\{\.python[^}]*\})\n(.*?)```", text, re.S):
         offset = text[:match.start(1)].count("\n")
         for f in scan_source(str(path), match.group(1)):
             f.line += offset
