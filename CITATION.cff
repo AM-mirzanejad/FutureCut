@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use FutureCut in your research, please cite it as below."
 title: "FutureCut: causality-first data-leakage audit for signal and ML code"
-version: 0.7.0
+version: 0.7.1
 date-released: 2027-01-01
 license: MIT
 authors:

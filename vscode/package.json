@@ -2,7 +2,7 @@
   "name": "futurecut",
   "displayName": "FutureCut — ML leakage audit",
   "description": "Your features saw the future. Cut it out. Inline data-leakage diagnostics for ML pipelines.",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "publisher": "AM-mirzanejad",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Linters", "Machine Learning"],

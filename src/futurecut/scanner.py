@@ -140,6 +140,9 @@ class _FileScan:
         self.has_test_score = bool(re.search(
             r"score\([^)]*test|accuracy[^\n]*test|test[^\n]*accuracy",
             lower))
+        self.library_internal = (
+            "/src/" in path and "/examples/" not in path
+            and "/tests/" not in path)
         self.class_lines: set[int] = set()
         try:
             tree = ast.parse(source)
@@ -176,6 +179,10 @@ class _FileScan:
             return  # labelled train-vs-test diagnostic
         if rule == "FC003" and severity == "medium" \
                 and not self.has_evaluation and len(self.lines) > 40:
+            return
+        if self.library_internal and rule in (
+                "FC003", "FC016", "FC037", "FC012") \
+                and severity != "high":
             return
         if rule in ("FC017", "FC037") and not self.has_evaluation \
                 and len(self.lines) > 40:
@@ -959,6 +966,32 @@ class _FileScan:
                                  "includes the current row",
                                  stmt,
                                  "Add .shift(1) so row t only sees the past.")
+        # Framework idioms: fastai valid='test', MNE raw.filter, vocab on test
+        for call in calls:
+            cname = _call_name(call)
+            for kw in call.keywords:
+                if kw.arg in ("valid", "valid_name") and isinstance(
+                        kw.value, ast.Constant) and kw.value.value == "test":
+                    self.add("FC008", "high", call.lineno,
+                             "Test split used as validation (framework API)",
+                             self.snippet(call.lineno),
+                             "Validate on a held-out slice of train; "
+                             "touch test once for reporting.")
+            if cname == "filter" and _receiver_name(call).lower() in (
+                    "raw", "epochs", "evoked") and (
+                    "cross_val" in self.source or "Epochs" in self.source):
+                self.add("FC001", "medium", call.lineno,
+                         "Zero-phase filter on continuous recording before "
+                         "epoching/CV",
+                         self.snippet(call.lineno),
+                         "Filter inside each fold or confirm boundary "
+                         "effects cannot cross the split.")
+            if cname in ("build_vocab", "fit_on_texts") and any(
+                    "test" in a.lower() for a in _arg_names(call)):
+                self.add("FC025", "high", call.lineno,
+                         "Vocabulary fitted including test text",
+                         self.snippet(call.lineno),
+                         "Fit vocabulary on train text only.")
         # FC038 selection score reported / objective on test
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and node.attr in (
