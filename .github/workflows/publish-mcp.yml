@@ -16,5 +16,8 @@ jobs:
           curl -sL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
       - name: Authenticate and publish
         run: |
-          ./mcp-publisher login github-oidc
-          ./mcp-publisher publish
+          set +e
+          ./mcp-publisher login github-oidc 2>&1 | tee /tmp/out.txt
+          ./mcp-publisher publish 2>&1 | tee -a /tmp/out.txt
+          code=${PIPESTATUS[0]}
+          if [ "$code" != "0" ]; then echo "::error::$(tail -c 800 /tmp/out.txt | tr '\n' ' ')"; exit 1; fi
