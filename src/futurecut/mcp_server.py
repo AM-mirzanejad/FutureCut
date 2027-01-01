@@ -52,11 +52,17 @@ TOOLS = [
 
 
 def call_tool(name: str, arguments: dict) -> str:
+    if not isinstance(arguments, dict):
+        arguments = {}
     if name == "scan_code":
-        findings = scan_source("<snippet>", arguments.get("code", ""))
+        code = arguments.get("code", "")
+        findings = scan_source("<snippet>", code if isinstance(code, str) else "")
         return json.dumps([f.to_dict() for f in findings], indent=2)
     if name == "scan_path":
-        findings = scan_path(Path(arguments["path"]))
+        path = arguments.get("path", "")
+        if not isinstance(path, str) or not path:
+            return json.dumps({"error": "path must be a non-empty string"})
+        findings = scan_path(Path(path))
         return json.dumps([f.to_dict() for f in findings], indent=2)
     if name == "explain_rule":
         rule = str(arguments.get("rule", "")).upper()
@@ -68,7 +74,11 @@ def call_tool(name: str, arguments: dict) -> str:
 
 
 def handle(request: dict) -> dict | None:
+    if not isinstance(request, dict):
+        return None
     method = request.get("method", "")
+    if not isinstance(method, str):
+        method = ""
     request_id = request.get("id")
     if method == "initialize":
         result = {
@@ -80,7 +90,9 @@ def handle(request: dict) -> dict | None:
         result = {"tools": TOOLS}
     elif method == "tools/call":
         params = request.get("params", {})
-        text = call_tool(params.get("name", ""), params.get("arguments", {}))
+        if not isinstance(params, dict):
+            params = {}
+        text = call_tool(str(params.get("name", "")), params.get("arguments", {}))
         result = {"content": [{"type": "text", "text": text}]}
     elif method.startswith("notifications/"):
         return None
@@ -99,7 +111,7 @@ def serve() -> int:
             continue
         try:
             response = handle(json.loads(line))
-        except json.JSONDecodeError:
+        except Exception:
             continue
         if response is not None:
             print(json.dumps(response), flush=True)

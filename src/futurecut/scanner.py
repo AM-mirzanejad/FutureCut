@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from .findings import Finding
+from .rules import RULES
 
 ZERO_PHASE = {"filtfilt", "sosfiltfilt"}
 PREPROCESSORS = {
@@ -124,12 +125,14 @@ class _FileScan:
             if m:
                 self.ignored.setdefault(i, set()).add(m.group(1))
 
-    def add(self, rule, severity, line, title, evidence, fix):
+    def add(self, rule, severity, line, title, evidence, fix, trace=""):
         if rule in self.ignored.get(line, set()):
             return
         self.findings.append(Finding(
             rule=rule, severity=severity, path=self.path,
             line=line + self.offset, title=title, evidence=evidence, fix=fix,
+            confidence=RULES.get(rule, {}).get("confidence", "high"),
+            trace=trace,
         ))
 
     def snippet(self, line: int) -> str:
@@ -629,6 +632,7 @@ class _FileScan:
                             "validation set out of train instead.",
                         )
         self._taint_pass(tree, first_split)
+        self._selection_pass(tree, first_split)
         return self.findings
 
     def _taint_pass(self, tree, first_split) -> None:
@@ -664,39 +668,74 @@ class _FileScan:
                     "Split first, then call it on train only.",
                 )
         # Taint propagation through assignments, in source order.
+        # Containers propagate (list/dict/concat/mutation), reassignment
+        # from an untainted value sanitizes, and every tainted variable
+        # remembers its provenance chain for the finding trace.
         assigns = [n for n in ast.walk(tree)
-                   if isinstance(n, (ast.Assign, ast.AnnAssign))]
-        assigns.sort(key=lambda n: (n.lineno, n.col_offset))
-        tainted: dict[str, str] = {}  # var -> origin kind
-        for node in assigns:
+                   if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign))]
+        mutations = [n for n in ast.walk(tree)
+                     if isinstance(n, ast.Call)
+                     and _call_name(n) in ("append", "extend", "add",
+                                           "update", "insert")]
+        events = sorted(assigns + mutations,
+                        key=lambda n: (n.lineno, n.col_offset))
+        tainted: dict[str, tuple[str, list[str]]] = {}
+        for node in events:
             if node.lineno >= first_split:
+                continue
+            if isinstance(node, ast.Call):  # container mutation
+                receiver = _receiver_name(node)
+                srcs = [a for a in _arg_names(node) if a in tainted]
+                if receiver and srcs:
+                    tainted[receiver] = (
+                        "alias", tainted[srcs[0]][1] + [receiver])
                 continue
             value = node.value
             if value is None:
                 continue
-            origin = None
+            origin, chain = None, []
             for sub in ast.walk(value):
                 if isinstance(sub, ast.Call):
                     cname = _call_name(sub)
                     if cname in wrappers:
                         origin = "wrapper"
+                        chain = [f"{cname}() line {sub.lineno}"]
                     elif cname in LEAK_PRIMITIVES and origin is None:
                         origin = "direct"
+                        chain = [f"{cname} line {sub.lineno}"]
+                    elif cname in ("concat", "concatenate", "hstack",
+                                   "vstack", "column_stack"):
+                        for arg_name in _arg_names(sub):
+                            if arg_name in tainted:
+                                origin = "alias"
+                                chain = tainted[arg_name][1] + [
+                                    f"{cname} line {sub.lineno}"]
                 elif isinstance(sub, ast.Name) and sub.id in tainted:
                     origin = "alias"
-            if origin is None:
-                continue
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    chain = tainted[sub.id][1]
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target])
             for target in targets:
+                if isinstance(target, ast.Subscript) and origin:
+                    base = target.value
+                    if isinstance(base, ast.Name):
+                        tainted[base.id] = (origin, chain + [base.id])
+                    continue
                 for sub in ast.walk(target):
                     if isinstance(sub, ast.Name):
-                        tainted[sub.id] = origin
+                        if origin:
+                            tainted[sub.id] = (origin, chain + [sub.id])
+                        elif isinstance(node, ast.Assign):
+                            tainted.pop(sub.id, None)  # sanitizer
         if not tainted:
             return
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and _call_name(node) == "train_test_split":
                 for arg_name in _arg_names(node):
-                    if tainted.get(arg_name) in ("alias", "wrapper"):
+                    entry = tainted.get(arg_name)
+                    if entry and entry[0] in ("alias", "wrapper"):
+                        trace = " -> ".join(
+                            entry[1] + [f"train_test_split line {node.lineno}"])
                         self.add(
                             "FC034", "high", node.lineno,
                             f"'{arg_name}' was produced by preprocessing fitted "
@@ -705,8 +744,137 @@ class _FileScan:
                             "Renaming does not remove the leak: the values "
                             "already absorbed test-set statistics. Split the "
                             "raw data first, then preprocess train only.",
+                            trace=trace,
                         )
                         break
+
+    def _selection_pass(self, tree, first_split) -> None:
+        """Selection-leakage and manual-statistics rules FC037-FC044."""
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+        calls.sort(key=lambda n: (n.lineno, n.col_offset))
+        test_hint = ("test", "holdout", "benchmark")
+        target_hint = ("y", "target", "label", "sales", "outcome")  # futurecut: ignore FC032 rule definition, not a feature list
+
+        def before_split(node) -> bool:
+            return first_split is None or node.lineno < first_split
+
+        for call in calls:
+            name = _call_name(call)
+            line = call.lineno
+            # FC041 interpolate from the future
+            if name == "interpolate":
+                self.add("FC041", "medium", line,
+                         "interpolate() fills gaps from future values",
+                         self.snippet(line),
+                         "Forward-fill only, or interpolate inside each "
+                         "split after cutting.")
+            # FC037 manual global statistics before split
+            if before_split(call):
+                if name == "transform" and "groupby" in ast.dump(call):
+                    self.add("FC037", "medium", line,
+                             "groupby transform over all rows before the split",
+                             self.snippet(line),
+                             "Compute the aggregate on train only and map "
+                             "it onto test.")
+                elif name == "qcut":
+                    self.add("FC037", "medium", line,
+                             "qcut bin edges from all rows before the split",
+                             self.snippet(line),
+                             "Fit bin edges on train, apply to test.")
+                elif name == "fillna" and any(
+                        _call_name(s) in ("mean", "median", "mode")
+                        for s in ast.walk(call) if isinstance(s, ast.Call)):
+                    self.add("FC037", "medium", line,
+                             "fillna with a global statistic before the split",
+                             self.snippet(line),
+                             "Compute the fill value on train only.")
+            # FC039 early stopping on test
+            for kw in call.keywords:
+                if kw.arg in ("validation_data", "eval_dataset", "eval_set"):
+                    names = [n.id.lower() for n in ast.walk(kw.value)
+                             if isinstance(n, ast.Name)]
+                    consts = [str(n.value).lower() for n in ast.walk(kw.value)
+                              if isinstance(n, ast.Constant)]
+                    if any(h in n for n in names + consts for h in test_hint):
+                        if "load_best_model_at_end" in self.source or \
+                           "EarlyStopping" in self.source or \
+                           "ModelCheckpoint" in self.source:
+                            self.add("FC039", "high", line,
+                                     "Model selection (early stopping / "
+                                     "checkpoint) driven by the test split",
+                                     self.snippet(line),
+                                     "Carve validation out of train for "
+                                     "stopping and checkpoint selection.")
+            # FC043 calibration
+            if name == "CalibratedClassifierCV":
+                cv = _keyword(call, "cv")
+                if isinstance(cv, ast.Constant) and cv.value == "prefit":
+                    self.add("FC043", "high", line,
+                             "CalibratedClassifierCV(cv='prefit') calibrates "
+                             "on in-sample predictions",
+                             self.snippet(line),
+                             "Use cross-fitting (cv>=2) or a held-out "
+                             "calibration set.")
+            if name in ("fit", "fit_transform"):
+                receiver = _receiver_name(call).lower()
+                arg_names = [a.lower() for a in _arg_names(call)]
+                if "calibrat" in receiver or "isotonic" in receiver:
+                    if any(h in a for a in arg_names for h in test_hint):
+                        self.add("FC043", "high", line,
+                                 "Calibrator fitted on test labels",
+                                 self.snippet(line),
+                                 "Calibrate on held-out validation, never test.")
+                # FC044 imputer including target
+                if "imput" in receiver and any(
+                        a in ("y", "target", "label") for a in arg_names):
+                    self.add("FC044", "high", line,
+                             "Imputer matrix includes the target column",
+                             self.snippet(line),
+                             "Impute from features only, fitted on train.")
+            # FC044 label-aware fillna
+            if name == "fillna" and "groupby" in ast.dump(call):
+                dump = ast.dump(call).lower()
+                if any(h in dump for h in ("target", "label", "churn",  # futurecut: ignore FC032 rule definition
+                                           "outcome", "'y'")):
+                    self.add("FC044", "high", line,
+                             "Features imputed with within-label statistics",
+                             self.snippet(line),
+                             "Impute from features only, fitted on train.")
+            # FC040 unshifted rolling of target
+            if name in ("rolling", "expanding", "ewm", "cumsum"):
+                dump = ast.dump(call).lower()
+                if any(h in dump for h in target_hint) and \
+                        "shift" not in self.snippet(line):
+                    # require aggregation in same statement chain
+                    stmt = self.snippet(line)
+                    if any(a in stmt for a in (".mean(", ".sum(", ".max(",
+                                               ".min(", ".std(")):
+                        self.add("FC040", "high", line,
+                                 "Unshifted rolling aggregate of the target "
+                                 "includes the current row",
+                                 stmt,
+                                 "Add .shift(1) so row t only sees the past.")
+        # FC038 selection score reported / objective on test
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in (
+                    "best_score_", "best_value"):
+                self.add("FC038", "high", node.lineno,
+                         f"{node.attr} is a selection score, not a "
+                         "generalization estimate",
+                         self.snippet(node.lineno),
+                         "Use nested CV for the estimate, or evaluate the "
+                         "locked model once on untouched test.")
+        # FC042 seed cherry-picking: max() over scores built with seeds
+        if "random_state" in self.source and "max(" in self.source:
+            for call in calls:
+                if _call_name(call) == "max" and call.args:
+                    arg_dump = ast.dump(call.args[0]).lower()
+                    if any(h in arg_dump for h in ("score", "acc", "auc")):
+                        self.add("FC042", "high", call.lineno,
+                                 "Best-of-many-seeds score reported with max()",
+                                 self.snippet(call.lineno),
+                                 "Report mean +/- sd over seeds, or "
+                                 "pre-register one split.")
 
 
 def scan_source(path: str, source: str,
@@ -721,12 +889,24 @@ def scan_notebook(path: Path) -> list[Finding]:
         return []
     findings: list[Finding] = []
     counts: list[int] = []
-    for cell in nb.get("cells", []):
-        if cell.get("cell_type") != "code":
+    if not isinstance(nb, dict):
+        return findings
+    cells = nb.get("cells", [])
+    if not isinstance(cells, list):
+        return findings
+    for cell in cells:
+        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
             continue
-        if isinstance(cell.get("execution_count"), int):
-            counts.append(cell["execution_count"])
-        source = "".join(cell.get("source", []))
+        count = cell.get("execution_count")
+        if isinstance(count, int) and not isinstance(count, bool):
+            counts.append(count)
+        raw_source = cell.get("source", [])
+        if isinstance(raw_source, str):
+            source = raw_source
+        elif isinstance(raw_source, list):
+            source = "".join(s for s in raw_source if isinstance(s, str))
+        else:
+            source = ""
         # Drop IPython magics / shell lines so ast can parse the rest.
         cleaned = "\n".join(
             "" if ln.lstrip().startswith(("%", "!")) else ln
@@ -761,14 +941,19 @@ def scan_path(path: Path) -> list[Finding]:
     wrappers: set[str] = set()
     for child in files:
         if child.suffix == ".py":
-            wrappers |= collect_wrappers(
-                child.read_text(encoding="utf-8", errors="replace"))
+            try:
+                wrappers |= collect_wrappers(
+                    child.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
     for child in files:
         if child.suffix == ".py":
+            try:
+                text = child.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
             findings.extend(scan_source(
-                str(child),
-                child.read_text(encoding="utf-8", errors="replace"),
-                known_wrappers=wrappers,
+                str(child), text, known_wrappers=wrappers,
             ))
         else:
             findings.extend(scan_notebook(child))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import html as html_mod
 import json
 import re
@@ -12,7 +13,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from . import __version__
 from .data_checks import check_split
-from .findings import SEVERITY_ORDER, Finding
+from .findings import CONFIDENCE_ORDER, SEVERITY_ORDER, Finding
 from .rules import RULES
 from .fix import fix_path
 from .remote import is_remote, scan_remote
@@ -120,13 +121,23 @@ def render_sarif(findings: list[Finding]) -> str:
     return json.dumps(sarif, indent=2)
 
 
+def _gh_escape(value: str, prop: bool = False) -> str:
+    out = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    out = out.replace("::", "%3A%3A")
+    if prop:
+        out = out.replace(":", "%3A").replace(",", "%2C")
+    return out
+
+
 def render_github(findings: list[Finding]) -> str:
     kind = {"high": "error", "medium": "warning", "low": "notice"}
     lines = []
     for f in findings:
         lines.append(
-            f"::{kind[f.severity]} file={f.path},line={max(f.line, 1)},"
-            f"title=FutureCut {f.rule}::{f.title}. Fix: {f.fix}"
+            f"::{kind[f.severity]} file={_gh_escape(f.path, prop=True)},"
+            f"line={max(f.line, 1)},"
+            f"title={_gh_escape(f'FutureCut {f.rule}', prop=True)}::"
+            f"{_gh_escape(f.title)}. Fix: {_gh_escape(f.fix)}"
         )
     return "\n".join(lines) if lines else "FutureCut: no leakage patterns found."
 
@@ -155,13 +166,20 @@ def render_html(findings: list[Finding]) -> str:
     )
 
 
+def _xml_clean(value: str) -> str:
+    return "".join(
+        ch if (ch in "\t\n\r" or ord(ch) >= 0x20) else "\ufffd"
+        for ch in value
+    )
+
+
 def render_junit(findings: list[Finding]) -> str:
     cases = []
     for f in findings:
         cases.append(
-            f'<testcase classname="futurecut.{f.rule}" name="{xml_escape(f.path)}:{f.line}">'
-            f'<failure message="{xml_escape(f.title)}">'
-            f"{xml_escape(f.evidence)} Fix: {xml_escape(f.fix)}</failure></testcase>"
+            f'<testcase classname="futurecut.{f.rule}" name="{xml_escape(_xml_clean(f.path))}:{f.line}">'
+            f'<failure message="{xml_escape(_xml_clean(f.title))}">'
+            f"{xml_escape(_xml_clean(f.evidence))} Fix: {xml_escape(_xml_clean(f.fix))}</failure></testcase>"
         )
     if not cases:
         cases.append('<testcase classname="futurecut" name="clean"/>')
@@ -209,7 +227,10 @@ def _load_config(start: Path) -> dict:
 
 
 def _baseline_key(f: Finding) -> str:
-    return f"{f.rule}|{f.path}|{f.line}|{f.title}"
+    digest = hashlib.sha256(
+        " ".join(f.evidence.split()).encode("utf-8", "replace")
+    ).hexdigest()[:16]
+    return f"{f.rule}|{f.path}|{digest}"
 
 
 def _emit(findings: list[Finding], fmt: str, fail_on: str, output: str | None) -> int:
@@ -219,12 +240,19 @@ def _emit(findings: list[Finding], fmt: str, fail_on: str, output: str | None) -
     else:
         text = RENDERERS[fmt](findings)
     if output:
-        Path(output).write_text(text + "\n", encoding="utf-8")
+        try:
+            Path(output).write_text(text + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"futurecut: cannot write output: {exc}", file=sys.stderr)
+            return 2
         print(f"FutureCut: wrote {len(findings)} finding(s) to {output}")
     else:
         print(text)
     if fail_on == "never":
         return 0
+    if fail_on not in SEVERITY_ORDER:
+        print(f"futurecut: invalid fail-on value: {fail_on}", file=sys.stderr)
+        return 2
     threshold = SEVERITY_ORDER[fail_on]
     return 1 if any(SEVERITY_ORDER[f.severity] >= threshold for f in findings) else 0
 
@@ -254,7 +282,7 @@ def _init(root: Path) -> int:
             "permissions:\n  contents: read\n"
             "jobs:\n  futurecut:\n    runs-on: ubuntu-latest\n"
             "    steps:\n      - uses: actions/checkout@v4\n"
-            "      - uses: AM-mirzanejad/FutureCut@v0.4.0\n"
+            f"      - uses: AM-mirzanejad/FutureCut@v{__version__}\n"
             "        with:\n          path: .\n          fail-on: high\n",
             encoding="utf-8")
         created.append(str(workflow))
@@ -262,7 +290,7 @@ def _init(root: Path) -> int:
     if not precommit.exists():
         precommit.write_text(
             "repos:\n  - repo: https://github.com/AM-mirzanejad/FutureCut\n"
-            "    rev: v0.4.0\n    hooks:\n      - id: futurecut\n",
+            f"    rev: v{__version__}\n    hooks:\n      - id: futurecut\n",
             encoding="utf-8")
         created.append(str(precommit))
     print("FutureCut init:")
@@ -287,6 +315,9 @@ def main(argv: list[str] | None = None) -> int:
     def common(p):
         p.add_argument("--format", choices=FORMATS, default="text")
         p.add_argument("--fail-on", choices=("high", "medium", "never"), default=None)
+        p.add_argument("--min-confidence", choices=("high", "medium", "low"),
+                       default="low",
+                       help="drop findings below this confidence")
         p.add_argument("--output", help="write the report to this file")
         p.add_argument("--select", help="comma-separated rule ids to run, e.g. FC001,FC006")
         p.add_argument("--ignore", help="comma-separated rule ids to skip")
@@ -383,6 +414,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             findings.extend(scan_path(path))
         findings = _filter(findings, select, ignore, exclude)
+        findings = [f for f in findings
+                    if CONFIDENCE_ORDER[f.confidence]
+                    >= CONFIDENCE_ORDER[args.min_confidence]]
         for f in findings:
             override = (config.get("severity") or {}).get(f.rule)
             if override in SEVERITY_ORDER:
@@ -396,14 +430,24 @@ def main(argv: list[str] | None = None) -> int:
                   f"written to {args.write_baseline}")
             return 0
         if args.baseline:
-            known = set(json.loads(Path(args.baseline).read_text(encoding="utf-8")))
+            try:
+                known = set(json.loads(
+                    Path(args.baseline).read_text(encoding="utf-8")))
+            except (OSError, ValueError) as exc:
+                print(f"futurecut: cannot read baseline: {exc}",
+                      file=sys.stderr)
+                return 2
             findings = [f for f in findings if _baseline_key(f) not in known]
         return _emit(findings, args.format, fail_on, args.output)
 
-    findings = check_split(
-        Path(args.train), Path(args.test),
-        target=args.target, group=args.group, time=args.time,
-    )
+    try:
+        findings = check_split(
+            Path(args.train), Path(args.test),
+            target=args.target, group=args.group, time=args.time,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"futurecut: cannot check split: {exc}", file=sys.stderr)
+        return 2
     findings = _filter(findings, select, ignore, exclude)
     return _emit(findings, args.format, fail_on, args.output)
 

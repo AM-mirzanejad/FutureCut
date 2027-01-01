@@ -264,3 +264,27 @@ A local helper function hides fit_transform/filtfilt/SMOTE inside and is called 
 
 ## FC036 imported-wrapper-preprocessing (high)
 An imported helper defined in another project file hides preprocessing and runs before the split. Split first, then call the helper on train only.
+
+## FC037 manual-global-statistics (medium)
+Hand-rolled pandas statistics (groupby transform, fillna with global mean, qcut, frequency encoding) computed on all rows before the split; no transformer exists for name-based rules to catch. Compute statistics on train only and map them onto test.
+
+## FC038 selection-score-reported (high)
+best_score_/best_value from hyperparameter search reported as the generalization estimate, or the search objective itself uses the test set. Nested CV for the estimate, or lock the search and evaluate once on untouched test.
+
+## FC039 early-stopping-on-test (high)
+Early stopping / checkpoint / load-best-model selection driven by the test split (Keras validation_data, HF eval_dataset). Carve a validation set out of train for stopping and checkpoint selection.
+
+## FC040 unshifted-target-rolling (high)
+Rolling/expanding/EWM/cumsum over the target column without shift(1): the feature at row t includes y[t] itself. Shift the aggregate by at least one step so row t only sees the past.
+
+## FC041 interpolate-from-future (medium)
+interpolate() fills gaps from the next observed value, reading the future into past rows. Forward-fill only, or interpolate inside each split after cutting.
+
+## FC042 seed-cherry-picking (high)
+Best score over many seeds/splits reported with max(...) instead of mean and spread; best-of-K exploits noise. Report mean +/- sd over seeds, or pre-register one split.
+
+## FC043 calibration-on-train-or-test (high)
+Calibrator fitted on in-sample training predictions (cv='prefit') or directly on test labels. Calibrate with cross-fitting (CalibratedClassifierCV cv>=2) or a held-out calibration set.
+
+## FC044 label-aware-imputation (high)
+Features imputed with within-label statistics, or the target column included in the imputer matrix: the answer is written into the feature. Impute from features only, fitted on train.

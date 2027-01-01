@@ -37,8 +37,14 @@ def diagnostics_for(uri: str, text: str) -> dict:
 
 
 def handle(request: dict) -> list[dict]:
+    if not isinstance(request, dict):
+        return []
     method = request.get("method", "")
+    if not isinstance(method, str):
+        method = ""
     params = request.get("params", {})
+    if not isinstance(params, dict):
+        params = {}
     if method == "initialize":
         return [{
             "jsonrpc": "2.0", "id": request.get("id"),
@@ -50,12 +56,17 @@ def handle(request: dict) -> list[dict]:
     if method in ("textDocument/didOpen", "textDocument/didSave",
                   "textDocument/didChange"):
         doc = params.get("textDocument", {})
+        if not isinstance(doc, dict):
+            doc = {}
         text = doc.get("text")
-        if text is None and params.get("contentChanges"):
-            text = params["contentChanges"][-1].get("text", "")
-        if text is None:
+        changes = params.get("contentChanges")
+        if text is None and isinstance(changes, list) and changes:
+            last = changes[-1]
+            text = last.get("text", "") if isinstance(last, dict) else ""
+        if not isinstance(text, str):
             return []
-        return [diagnostics_for(doc.get("uri", ""), text)]
+        uri = doc.get("uri", "")
+        return [diagnostics_for(uri if isinstance(uri, str) else "", text)]
     if method == "shutdown":
         return [{"jsonrpc": "2.0", "id": request.get("id"), "result": None}]
     if "id" in request:
@@ -78,10 +89,17 @@ def _read_message(stream) -> dict | None:
         if b":" in line:
             key, value = line.split(b":", 1)
             headers[key.strip().lower()] = value.strip()
-    length = int(headers.get(b"content-length", b"0"))
-    if not length:
+    try:
+        length = int(headers.get(b"content-length", b"0"))
+    except ValueError:
         return None
-    return json.loads(stream.read(length))
+    if length <= 0 or length > 64 * 1024 * 1024:
+        return None
+    try:
+        parsed = json.loads(stream.read(length))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _write_message(stream, payload: dict) -> None:

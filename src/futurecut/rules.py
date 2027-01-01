@@ -36,6 +36,7 @@ RULES: dict[str, dict[str, str]] = {
     "FC006": {
         "name": "random-split-with-groups",
         "severity": "high",
+        "confidence": "medium",
         "summary": "Random split although an entity id (patient/subject/user/...) is present; the same entity lands on both sides.",
         "fix": "GroupShuffleSplit / StratifiedGroupKFold with groups=.",
     },
@@ -60,6 +61,7 @@ RULES: dict[str, dict[str, str]] = {
     "FC010": {
         "name": "shuffled-time-split",
         "severity": "medium",
+        "confidence": "medium",
         "summary": "Shuffled split on time-stamped data; the future trains the past.",
         "fix": "Split by time: shuffle=False or TimeSeriesSplit.",
     },
@@ -174,6 +176,7 @@ RULES: dict[str, dict[str, str]] = {
     "FC029": {
         "name": "shuffled-kfold-ignoring-groups-or-time",
         "severity": "high",
+        "confidence": "medium",
         "summary": "KFold/StratifiedKFold with shuffling while entity ids or timestamps are present and no groups= is passed; CV folds share entities / future rows.",
         "fix": "Use StratifiedGroupKFold/GroupKFold with groups=, or TimeSeriesSplit for time-ordered data.",
     },
@@ -192,12 +195,14 @@ RULES: dict[str, dict[str, str]] = {
     "FC032": {
         "name": "post-outcome-feature-name",
         "severity": "medium",
+        "confidence": "low",
         "summary": "Feature list contains post-outcome names (discharge_*, outcome, future_*, readmitted, length_of_stay...). Prove each exists at prediction time.",
         "fix": "Drop post-outcome columns, or document that they are known at decision time.",
     },
     "FC033": {
         "name": "label-horizon-without-purge",
         "severity": "medium",
+        "confidence": "medium",
         "summary": "Label built from a future horizon (shift(-h)) but the split/CV has no purge gap, so training labels overlap the test period.",
         "fix": "Use TimeSeriesSplit(gap=h) or purge horizon-overlapping rows at the boundary.",
     },
@@ -218,6 +223,56 @@ RULES: dict[str, dict[str, str]] = {
         "severity": "high",
         "summary": "An imported helper defined in another project file hides preprocessing and runs before the split.",
         "fix": "Split first, then call the helper on train only.",
+    },
+    "FC037": {
+        "name": "manual-global-statistics",
+        "severity": "medium",
+        "summary": "Hand-rolled pandas statistics (groupby transform, fillna with global mean, qcut, frequency encoding) computed on all rows before the split; no transformer exists for name-based rules to catch.",
+        "fix": "Compute statistics on train only and map them onto test.",
+    },
+    "FC038": {
+        "name": "selection-score-reported",
+        "severity": "high",
+        "summary": "best_score_/best_value from hyperparameter search reported as the generalization estimate, or the search objective itself uses the test set.",
+        "fix": "Nested CV for the estimate, or lock the search and evaluate once on untouched test.",
+    },
+    "FC039": {
+        "name": "early-stopping-on-test",
+        "severity": "high",
+        "summary": "Early stopping / checkpoint / load-best-model selection driven by the test split (Keras validation_data, HF eval_dataset).",
+        "fix": "Carve a validation set out of train for stopping and checkpoint selection.",
+    },
+    "FC040": {
+        "name": "unshifted-target-rolling",
+        "severity": "high",
+        "confidence": "medium",
+        "summary": "Rolling/expanding/EWM/cumsum over the target column without shift(1): the feature at row t includes y[t] itself.",
+        "fix": "Shift the aggregate by at least one step so row t only sees the past.",
+    },
+    "FC041": {
+        "name": "interpolate-from-future",
+        "severity": "medium",
+        "summary": "interpolate() fills gaps from the next observed value, reading the future into past rows.",
+        "fix": "Forward-fill only, or interpolate inside each split after cutting.",
+    },
+    "FC042": {
+        "name": "seed-cherry-picking",
+        "severity": "high",
+        "confidence": "medium",
+        "summary": "Best score over many seeds/splits reported with max(...) instead of mean and spread; best-of-K exploits noise.",
+        "fix": "Report mean +/- sd over seeds, or pre-register one split.",
+    },
+    "FC043": {
+        "name": "calibration-on-train-or-test",
+        "severity": "high",
+        "summary": "Calibrator fitted on in-sample training predictions (cv='prefit') or directly on test labels.",
+        "fix": "Calibrate with cross-fitting (CalibratedClassifierCV cv>=2) or a held-out calibration set.",
+    },
+    "FC044": {
+        "name": "label-aware-imputation",
+        "severity": "high",
+        "summary": "Features imputed with within-label statistics, or the target column included in the imputer matrix: the answer is written into the feature.",
+        "fix": "Impute from features only, fitted on train.",
     },
     "DC001": {
         "name": "identical-rows-in-split",
@@ -258,6 +313,7 @@ RULES: dict[str, dict[str, str]] = {
     "DC007": {
         "name": "train-test-distribution-shift",
         "severity": "medium",
+        "confidence": "medium",
         "summary": "A numeric column's distribution differs strongly between train and test (PSI >= 0.25).",
         "fix": "Check whether the split is representative; for time data this may be real drift — report it, do not hide it.",
     },
@@ -270,6 +326,7 @@ RULES: dict[str, dict[str, str]] = {
     "DC009": {
         "name": "duplicated-correlated-features",
         "severity": "low",
+        "confidence": "medium",
         "summary": "Two feature columns are near-perfectly correlated (|r| >= 0.99): one is likely derived from the other, possibly after the outcome.",
         "fix": "Keep one; verify the survivor exists at prediction time.",
     },
