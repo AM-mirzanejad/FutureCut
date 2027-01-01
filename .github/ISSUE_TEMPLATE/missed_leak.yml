@@ -1,0 +1,14 @@
+name: Missed leak
+description: A leakage pattern FutureCut does not catch yet
+labels: [enhancement]
+body:
+  - type: textarea
+    id: snippet
+    attributes: { label: Minimal leaky snippet }
+    validations: { required: true }
+  - type: textarea
+    id: mechanism
+    attributes:
+      label: How does information leak?
+      description: What future or held-out information reaches the features, and through which line?
+    validations: { required: true }

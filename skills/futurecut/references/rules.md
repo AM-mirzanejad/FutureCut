@@ -1,29 +1,167 @@
-# FutureCut rules
+# FutureCut rule reference
 
-## Code rules
+Every finding is evidence to review, not a verdict. Suppress a reviewed
+finding on its line with `# futurecut: ignore FC001` plus your reason.
+Run `futurecut explain FC001` for the same text in the terminal.
 
-| ID | Severity | Pattern | Fix |
-|---|---|---|---|
-| FC001 | high | `filtfilt`/`sosfiltfilt` before the analysis window is sliced | Truncate at decision time first, then filter |
-| FC002 | high/medium | `shift(-k)`, `rolling(center=True)`, interpolation from the future | Positive lags only; windows end at t |
-| FC003 | high | Scaler/imputer/encoder/PCA fitted before the split | Split first; fit on train inside a Pipeline |
-| FC004 | high | SMOTE/resampler applied before the split | Resample the training fold only |
-| FC005 | high | Feature selection before the split | Select inside CV / on train only |
-| FC006 | high | Random split while a patient/subject/user id is present | Group-disjoint split |
-| FC007 | high | ROC/PR curve or threshold derived from test | Threshold on validation, locked |
-| FC008 | high | Test set passed as `eval_set`/`validation_data` | Validation carved from train |
-| FC009 | high | Transformer fitted on test data | Fit train, transform test |
-| FC010 | medium | Shuffled split on time-stamped data | Chronological split |
-| FC011 | medium | Notebook executed out of order | Restart & Run All |
+## FC001 — zero-phase-filter-before-cut [high]
 
-## Data rules (CSV splits)
+Zero-phase (non-causal) filter runs before the analysis window is cut, so samples after the decision time shape features before it.
 
-| ID | Severity | Pattern | Fix |
-|---|---|---|---|
-| DC001 | high | Identical rows in train and test | Deduplicate before splitting |
-| DC002 | high | Group/entity overlap between splits | Group-disjoint split |
-| DC003 | high | Feature perfectly determines / correlates ≥0.98 with target | Remove post-outcome columns |
-| DC004 | high | Test period overlaps training period | Chronological split with a gap |
+**Fix:** Truncate at the decision time first, then filter only what you may see.
 
-Suppress one finding with a reason:
-`# futurecut: ignore FC001  # signal already truncated upstream in load.py`
+## FC002 — feature-reads-future [high]
+
+A feature reads future values: negative shift, centered rolling window, backward fill or backward interpolation.
+
+**Fix:** Use lags and trailing windows only; a feature at time t may use data available at t.
+
+## FC003 — preprocessor-before-split [high]
+
+Scaler/imputer/encoder/PCA fitted on all rows before the train/test split.
+
+**Fix:** Split first; fit on train only, ideally inside a Pipeline.
+
+## FC004 — resampler-before-split [high]
+
+SMOTE/oversampling applied before the split, so synthetic neighbours of test rows enter training.
+
+**Fix:** Resample the training fold only, inside an imblearn Pipeline.
+
+## FC005 — feature-selection-before-split [high]
+
+Feature selection saw the test labels before the split.
+
+**Fix:** Select features on train only, inside a Pipeline.
+
+## FC006 — random-split-with-groups [high]
+
+Random split although an entity id (patient/subject/user/...) is present; the same entity lands on both sides.
+
+**Fix:** GroupShuffleSplit / StratifiedGroupKFold with groups=.
+
+## FC007 — threshold-from-test [high]
+
+Operating point / threshold derived from the test set.
+
+**Fix:** Choose the threshold on validation, lock it, touch test once.
+
+## FC008 — test-as-validation [high]
+
+Test set passed as eval_set/validation_data: early stopping on test is training on test.
+
+**Fix:** Carve validation out of train.
+
+## FC009 — fit-on-test [high]
+
+A transformer or model is fitted on test data.
+
+**Fix:** Fit on train, transform/predict test. Never the reverse.
+
+## FC010 — shuffled-time-split [medium]
+
+Shuffled split on time-stamped data; the future trains the past.
+
+**Fix:** Split by time: shuffle=False or TimeSeriesSplit.
+
+## FC011 — notebook-out-of-order [medium]
+
+Notebook cells were not executed top to bottom; saved outputs may not reproduce.
+
+**Fix:** Restart the kernel and Run All before trusting any number.
+
+## FC012 — whole-recording-normalization [high]
+
+Signal normalized / baseline-corrected with statistics of the whole recording before the window is cut; future samples set the scale of past features.
+
+**Fix:** Cut at the decision time first, or estimate normalization from a causal baseline window only.
+
+## FC013 — augmentation-before-split [high]
+
+Data augmentation runs before the split, so augmented copies of test items enter training.
+
+**Fix:** Split first; augment the training fold only.
+
+## FC014 — target-encoding-on-all-data [high]
+
+Target/mean encoding computed with groupby-transform over all rows, including held-out labels.
+
+**Fix:** Compute encodings out-of-fold on train only; apply the mapping to test.
+
+## FC015 — overlapping-windows-random-split [medium]
+
+Overlapping sliding windows are then split randomly; near-identical windows land on both sides.
+
+**Fix:** Split by recording/entity or by time before windowing, or use non-overlapping windows with a purge gap.
+
+## FC016 — model-selection-on-test [high]
+
+Hyperparameter search or model comparison scored on the test set.
+
+**Fix:** Select on validation / cross-validation inside train; report test once.
+
+## FC017 — resample-before-cut [medium]
+
+Series resampled/interpolated over its full length before the window cut or split; interpolation kernels read future samples.
+
+**Fix:** Cut/split first, or use causal (forward-only) resampling for features.
+
+## FC018 — noncausal-smoothing-before-cut [high]
+
+Centered smoothing (Savitzky-Golay, median/Wiener filter, same-mode convolution, Gaussian filter) over the full signal before the window is cut reads future samples.
+
+**Fix:** Cut at the decision time first, or use a causal filter that only looks backward.
+
+## FC019 — spatial-filter-fitted-on-all-data [high]
+
+ICA/CSP/xDAWN or similar spatial filter fitted on all recordings before the split; held-out data shapes the components.
+
+**Fix:** Fit spatial filters inside the training fold / CV pipeline.
+
+## FC020 — point-in-time-join-from-future [high]
+
+merge_asof with direction='forward' (or nearest) joins each row to a future record.
+
+**Fix:** Use direction='backward' so features only join data that existed at prediction time.
+
+## DC001 — identical-rows-in-split [high]
+
+Identical rows appear in both train and test CSVs.
+
+**Fix:** Deduplicate before splitting; check for duplicated entities.
+
+## DC002 — group-overlap-in-split [high]
+
+The same entity (group column) appears in train and test.
+
+**Fix:** Split by entity, not by row.
+
+## DC003 — feature-determines-target [high]
+
+A feature perfectly determines the target (or |r| >= 0.98): a label proxy leaked into the features.
+
+**Fix:** Drop the proxy; it will not exist at prediction time in that form.
+
+## DC004 — test-period-overlaps-train [high]
+
+Test timestamps overlap or precede the training period.
+
+**Fix:** Test must start after train ends for a forecasting claim.
+
+## DC005 — near-duplicate-rows-in-split [medium]
+
+Test rows are near-duplicates of train rows on almost every column.
+
+**Fix:** Check duplicated entities / overlapping windows; split by entity or time.
+
+## DC006 — conflicting-labels [medium]
+
+Identical feature rows carry different target values across the split.
+
+**Fix:** Resolve label conflicts and deduplicate before splitting.
+
+## DC007 — train-test-distribution-shift [medium]
+
+A numeric column's distribution differs strongly between train and test (PSI >= 0.25).
+
+**Fix:** Check whether the split is representative; for time data this may be real drift — report it, do not hide it.

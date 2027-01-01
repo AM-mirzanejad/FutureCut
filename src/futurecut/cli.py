@@ -1,16 +1,43 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import html as html_mod
 import json
+import re
 import sys
+import tempfile
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 from . import __version__
 from .data_checks import check_split
 from .findings import SEVERITY_ORDER, Finding
+from .rules import RULES
 from .scanner import scan_path
 
 ICON = {"high": "✗", "medium": "!", "low": "·"}
+FORMATS = ("text", "json", "markdown", "sarif", "github", "html", "junit")
+
+DEMO_SOURCE = '''"""Planted leaks for `futurecut demo`."""
+from scipy.signal import butter, sosfiltfilt
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from imblearn.over_sampling import SMOTE
+
+
+def extract(signal, fs=250):
+    sos = butter(4, [0.5, 40], btype="bandpass", fs=fs, output="sos")
+    cleaned = sosfiltfilt(sos, signal)              # non-causal filter
+    window = cleaned[int(270 * fs):int(300 * fs)]   # window cut AFTER
+    return window.mean()
+
+
+def main(X, y, patient_id):
+    X = StandardScaler().fit_transform(X)           # fitted before split
+    X, y = SMOTE(random_state=42).fit_resample(X, y)
+    return train_test_split(X, y, test_size=0.2)    # random split, grouped data
+'''
 
 
 def render_text(findings: list[Finding]) -> str:
@@ -50,18 +77,167 @@ def render_markdown(findings: list[Finding]) -> str:
     return "\n".join(out)
 
 
-def _emit(findings: list[Finding], fmt: str, fail_on: str) -> int:
+def render_sarif(findings: list[Finding]) -> str:
+    level = {"high": "error", "medium": "warning", "low": "note"}
+    rules = []
+    for rule_id in sorted({f.rule for f in findings}):
+        meta = RULES.get(rule_id, {})
+        rules.append({
+            "id": rule_id,
+            "name": meta.get("name", rule_id),
+            "shortDescription": {"text": meta.get("summary", rule_id)},
+            "help": {"text": meta.get("fix", "")},
+            "defaultConfiguration": {"level": level.get(meta.get("severity", "medium"), "warning")},
+        })
+    results = []
+    for f in findings:
+        results.append({
+            "ruleId": f.rule,
+            "level": level[f.severity],
+            "message": {"text": f"{f.title}. {f.evidence} Fix: {f.fix}"},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": f.path},
+                    "region": {"startLine": max(f.line, 1)},
+                }
+            }],
+        })
+    sarif = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "FutureCut",
+                "version": __version__,
+                "informationUri": "https://github.com/AM-mirzanejad/FutureCut",
+                "rules": rules,
+            }},
+            "results": results,
+        }],
+    }
+    return json.dumps(sarif, indent=2)
+
+
+def render_github(findings: list[Finding]) -> str:
+    kind = {"high": "error", "medium": "warning", "low": "notice"}
+    lines = []
+    for f in findings:
+        lines.append(
+            f"::{kind[f.severity]} file={f.path},line={max(f.line, 1)},"
+            f"title=FutureCut {f.rule}::{f.title}. Fix: {f.fix}"
+        )
+    return "\n".join(lines) if lines else "FutureCut: no leakage patterns found."
+
+
+def render_html(findings: list[Finding]) -> str:
+    rows = "\n".join(
+        "<tr>"
+        f"<td>{html_mod.escape(f.severity.upper())}</td>"
+        f"<td>{html_mod.escape(f.rule)}</td>"
+        f"<td>{html_mod.escape(f.path)}:{f.line}</td>"
+        f"<td><strong>{html_mod.escape(f.title)}</strong><br>"
+        f"<code>{html_mod.escape(f.evidence)}</code><br>"
+        f"Fix: {html_mod.escape(f.fix)}</td></tr>"
+        for f in findings
+    ) or '<tr><td colspan="4">No leakage patterns found. That is not proof the evaluation is honest.</td></tr>'
+    return (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<title>FutureCut report</title><style>"
+        "body{font-family:system-ui,sans-serif;margin:2rem;background:#0d1117;color:#e6edf3}"
+        "table{border-collapse:collapse;width:100%}td,th{border:1px solid #30363d;"
+        "padding:.5rem;text-align:left;vertical-align:top}code{color:#f0883e}</style></head>"
+        "<body><h1>✂️ FutureCut report</h1>"
+        "<p>Your features saw the future. Cut it out.</p>"
+        f"<table><tr><th>Severity</th><th>Rule</th><th>Where</th><th>Finding</th></tr>{rows}</table>"
+        "</body></html>"
+    )
+
+
+def render_junit(findings: list[Finding]) -> str:
+    cases = []
+    for f in findings:
+        cases.append(
+            f'<testcase classname="futurecut.{f.rule}" name="{xml_escape(f.path)}:{f.line}">'
+            f'<failure message="{xml_escape(f.title)}">'
+            f"{xml_escape(f.evidence)} Fix: {xml_escape(f.fix)}</failure></testcase>"
+        )
+    if not cases:
+        cases.append('<testcase classname="futurecut" name="clean"/>')
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<testsuite name="futurecut" tests="{len(cases)}" failures="{len(findings)}">'
+        + "".join(cases) + "</testsuite>"
+    )
+
+
+RENDERERS = {
+    "text": render_text,
+    "markdown": render_markdown,
+    "sarif": render_sarif,
+    "github": render_github,
+    "html": render_html,
+    "junit": render_junit,
+}
+
+
+def _load_config(start: Path) -> dict:
+    """Read [tool.futurecut] from the nearest pyproject.toml (stdlib only)."""
+    for parent in [start, *start.parents]:
+        candidate = parent / "pyproject.toml"
+        if candidate.is_file():
+            try:
+                import tomllib  # Python 3.11+
+
+                data = tomllib.loads(candidate.read_text(encoding="utf-8"))
+                return data.get("tool", {}).get("futurecut", {}) or {}
+            except Exception:
+                text = candidate.read_text(encoding="utf-8", errors="replace")
+                section = re.search(r"\[tool\.futurecut\](.*?)(?:\n\[|\Z)", text, re.S)
+                config: dict = {}
+                if section:
+                    for key in ("ignore", "exclude", "select"):
+                        m = re.search(rf"{key}\s*=\s*\[(.*?)\]", section.group(1), re.S)
+                        if m:
+                            config[key] = re.findall(r'"([^"]+)"', m.group(1))
+                    m = re.search(r'fail-on\s*=\s*"([^"]+)"', section.group(1))
+                    if m:
+                        config["fail-on"] = m.group(1)
+                return config
+    return {}
+
+
+def _baseline_key(f: Finding) -> str:
+    return f"{f.rule}|{f.path}|{f.line}|{f.title}"
+
+
+def _emit(findings: list[Finding], fmt: str, fail_on: str, output: str | None) -> int:
     findings.sort(key=lambda f: (-SEVERITY_ORDER[f.severity], f.path, f.line))
     if fmt == "json":
-        print(json.dumps([f.to_dict() for f in findings], indent=2))
-    elif fmt == "markdown":
-        print(render_markdown(findings))
+        text = json.dumps([f.to_dict() for f in findings], indent=2)
     else:
-        print(render_text(findings))
+        text = RENDERERS[fmt](findings)
+    if output:
+        Path(output).write_text(text + "\n", encoding="utf-8")
+        print(f"FutureCut: wrote {len(findings)} finding(s) to {output}")
+    else:
+        print(text)
     if fail_on == "never":
         return 0
     threshold = SEVERITY_ORDER[fail_on]
     return 1 if any(SEVERITY_ORDER[f.severity] >= threshold for f in findings) else 0
+
+
+def _filter(findings, select, ignore, exclude):
+    if select:
+        findings = [f for f in findings if f.rule in select]
+    if ignore:
+        findings = [f for f in findings if f.rule not in ignore]
+    if exclude:
+        findings = [
+            f for f in findings
+            if not any(fnmatch.fnmatch(f.path, pat) for pat in exclude)
+        ]
+    return findings
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,21 +249,67 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"futurecut {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    def common(p):
+        p.add_argument("--format", choices=FORMATS, default="text")
+        p.add_argument("--fail-on", choices=("high", "medium", "never"), default=None)
+        p.add_argument("--output", help="write the report to this file")
+        p.add_argument("--select", help="comma-separated rule ids to run, e.g. FC001,FC006")
+        p.add_argument("--ignore", help="comma-separated rule ids to skip")
+        p.add_argument("--exclude", action="append", default=[],
+                       help="glob of paths to exclude (repeatable)")
+
     p_scan = sub.add_parser("scan", help="scan Python files / notebooks / a repo")
     p_scan.add_argument("paths", nargs="+", help="files or directories")
-    p_scan.add_argument("--format", choices=("text", "json", "markdown"), default="text")
-    p_scan.add_argument("--fail-on", choices=("high", "medium", "never"), default="high")
+    common(p_scan)
+    p_scan.add_argument("--baseline", help="JSON baseline of known findings to suppress")
+    p_scan.add_argument("--write-baseline", help="write current findings as a baseline JSON")
 
     p_data = sub.add_parser("data", help="check a train/test CSV split")
     p_data.add_argument("train")
     p_data.add_argument("test")
     p_data.add_argument("--target")
-    p_data.add_argument("--group", help="entity column that must not overlap, e.g. patient_id")
+    p_data.add_argument("--group", help="entity column that must not overlap")
     p_data.add_argument("--time", help="timestamp column; test must start after train ends")
-    p_data.add_argument("--format", choices=("text", "json", "markdown"), default="text")
-    p_data.add_argument("--fail-on", choices=("high", "medium", "never"), default="high")
+    common(p_data)
+
+    sub.add_parser("rules", help="list all rules")
+    p_explain = sub.add_parser("explain", help="explain one rule, e.g. FC001")
+    p_explain.add_argument("rule")
+    sub.add_parser("demo", help="scan a planted leaky pipeline (60-second tour)")
 
     args = parser.parse_args(argv)
+
+    if args.command == "rules":
+        for rule_id, meta in RULES.items():
+            print(f"{rule_id}  [{meta['severity']}]  {meta['name']}")
+            print(f"    {meta['summary']}")
+        return 0
+    if args.command == "explain":
+        meta = RULES.get(args.rule.upper())
+        if not meta:
+            print(f"futurecut: unknown rule {args.rule}", file=sys.stderr)
+            return 2
+        print(f"{args.rule.upper()} — {meta['name']} [{meta['severity']}]")
+        print(f"\n{meta['summary']}\n\nFix: {meta['fix']}")
+        print("\nSuppress a reviewed finding with: "
+              f"# futurecut: ignore {args.rule.upper()}  (add your reason)")
+        return 0
+    if args.command == "demo":
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = Path(tmp) / "leaky_demo.py"
+            demo.write_text(DEMO_SOURCE, encoding="utf-8")
+            findings = scan_path(demo)
+            for f in findings:
+                f.path = "leaky_demo.py"
+            print("FutureCut demo — a pipeline that looks clean and is not:\n")
+            return _emit(findings, "text", "never", None)
+
+    config = _load_config(Path.cwd())
+    select = set(args.select.split(",")) if args.select else set(config.get("select", []))
+    ignore = set(args.ignore.split(",")) if args.ignore else set(config.get("ignore", []))
+    exclude = list(args.exclude) + list(config.get("exclude", []))
+    fail_on = args.fail_on or config.get("fail-on", "high")
+
     if args.command == "scan":
         findings: list[Finding] = []
         for raw in args.paths:
@@ -96,12 +318,26 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"futurecut: no such path: {raw}", file=sys.stderr)
                 return 2
             findings.extend(scan_path(path))
-        return _emit(findings, args.format, args.fail_on)
+        findings = _filter(findings, select, ignore, exclude)
+        if args.write_baseline:
+            Path(args.write_baseline).write_text(
+                json.dumps([_baseline_key(f) for f in findings], indent=2),
+                encoding="utf-8",
+            )
+            print(f"FutureCut: baseline with {len(findings)} finding(s) "
+                  f"written to {args.write_baseline}")
+            return 0
+        if args.baseline:
+            known = set(json.loads(Path(args.baseline).read_text(encoding="utf-8")))
+            findings = [f for f in findings if _baseline_key(f) not in known]
+        return _emit(findings, args.format, fail_on, args.output)
+
     findings = check_split(
         Path(args.train), Path(args.test),
         target=args.target, group=args.group, time=args.time,
     )
-    return _emit(findings, args.format, args.fail_on)
+    findings = _filter(findings, select, ignore, exclude)
+    return _emit(findings, args.format, fail_on, args.output)
 
 
 if __name__ == "__main__":

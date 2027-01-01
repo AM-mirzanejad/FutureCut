@@ -37,6 +37,11 @@ GROUP_HINTS = (
 )
 TIME_HINTS = ("timestamp", "datetime", "event_time", "recorded_at", "date")
 IGNORE_RE = re.compile(r"futurecut:\s*ignore\s+([A-Z]{2}\d{3})")
+SMOOTHERS = {"savgol_filter", "medfilt", "wiener", "gaussian_filter1d", "uniform_filter1d"}
+SPATIAL = {"ICA", "FastICA", "CSP", "XDAWN", "xDAWN", "ERPCovariances", "TangentSpace"}
+SEARCHERS = {"GridSearchCV", "RandomizedSearchCV", "HalvingGridSearchCV", "OptunaSearchCV"}
+AUGMENT_RE = re.compile(r"(augment|jitter|time_warp|mixup|add_noise|window_slice)", re.I)
+WINDOW_RE = re.compile(r"(sliding_window|create_windows|make_windows|extract_windows|windowed)", re.I)
 
 
 def _call_name(node: ast.Call) -> str:
@@ -208,6 +213,18 @@ class _FileScan:
                         "Use forward-fill / limit_direction='forward' for features "
                         "that must exist at prediction time.",
                     )
+            if name == "bfill" or (
+                name == "fillna"
+                and isinstance(_keyword(call, "method"), ast.Constant)
+                and _keyword(call, "method").value in ("bfill", "backfill")
+            ):
+                self.add(
+                    "FC002", "high", line,
+                    "Backward fill copies future values into the present row",
+                    self.snippet(line),
+                    "Forward-fill instead: at prediction time the future value "
+                    "does not exist yet.",
+                )
 
             # FC003/FC004/FC005: fitting on all data before the split.
             fit_like = name in ("fit", "fit_transform", "fit_resample")
@@ -239,7 +256,14 @@ class _FileScan:
                 )
 
             # FC009: fitting on test data, or refitting on full X after split.
-            if fit_like and kind and any("test" in a.lower() for a in args):
+            if name == "fit" and any("test" in a.lower() for a in args):
+                self.add(
+                    "FC009", "high", line,
+                    "Model/transformer fitted on test data",
+                    self.snippet(line),
+                    "Fit on train, transform/predict test. Never the other way round.",
+                )
+            elif fit_like and kind and any("test" in a.lower() for a in args):
                 self.add(
                     "FC009", "high", line,
                     "Transformer fitted on test data",
@@ -269,6 +293,131 @@ class _FileScan:
                         self.snippet(line),
                         "If rows are time-ordered, split by time (shuffle=False or "
                         "TimeSeriesSplit) so the future cannot train the past.",
+                    )
+
+            # FC012: whole-recording normalization before the window cut.
+            if name in ("zscore", "detrend") or (
+                name in ("mean", "std") and receiver
+                and any(s > line for s in slice_lines)
+                and not any(s < line for s in slice_lines)
+                and re.search(rf"{re.escape(receiver)}\s*[-/]", self.snippet(line))
+            ):
+                self.add(
+                    "FC012", "high" if any(s > line for s in slice_lines) else "medium",
+                    line,
+                    "Whole-recording normalization/baseline before the window cut",
+                    self.snippet(line),
+                    "Cut at the decision time first, or estimate mean/std from a "
+                    "causal baseline window only. Whole-recording statistics let "
+                    "future samples set the scale of past features.",
+                )
+
+            # FC013: augmentation before the split.
+            if first_split is not None and line < first_split and AUGMENT_RE.search(name):
+                self.add(
+                    "FC013", "high", line,
+                    "Augmentation runs before the train/test split",
+                    self.snippet(line),
+                    "Split first; augment the training fold only, or augmented "
+                    "copies of test items enter training.",
+                )
+
+            # FC014: target encoding over all rows: groupby(...)[y].transform('mean')
+            if name == "transform" and call.args and isinstance(call.args[0], ast.Constant) \
+                    and call.args[0].value in ("mean", "median") \
+                    and "groupby" in self.snippet(line):
+                self.add(
+                    "FC014", "high", line,
+                    "Target/mean encoding computed over all rows",
+                    self.snippet(line),
+                    "Compute encodings out-of-fold on train only and map them "
+                    "onto test; groupby-transform embeds held-out labels.",
+                )
+
+            # FC015: overlapping windows + random split.
+            if WINDOW_RE.search(name) and first_split is not None and line < first_split:
+                self.add(
+                    "FC015", "medium", line,
+                    "Sliding windows created before a random split",
+                    self.snippet(line),
+                    "If windows overlap, near-identical windows land on both "
+                    "sides. Split by recording/entity or time before windowing, "
+                    "or purge a gap around the boundary.",
+                )
+
+            # FC016: model/hyperparameter selection scored on test or full data.
+            if name in ("cross_val_score", "cross_validate") and not any(
+                "train" in a.lower() for a in args
+            ) and first_split is not None and line > first_split:
+                self.add(
+                    "FC016", "medium", line,
+                    "Cross-validation run on the full dataset after splitting",
+                    self.snippet(line),
+                    "Run CV inside the training set only; CV over all rows "
+                    "includes the held-out test rows in selection.",
+                )
+            if name == "score" and any("test" in a.lower() for a in args) \
+                    and receiver.lower().startswith(("grid", "search", "cv", "best")):
+                self.add(
+                    "FC016", "high", line,
+                    "Model selection scored on the test set",
+                    self.snippet(line),
+                    "Select on validation/CV inside train; report test once.",
+                )
+
+            # FC017: resampling/interpolation over the full series before cut/split.
+            if name in ("resample", "interp", "interp1d") and (
+                (first_split is not None and line < first_split)
+                or any(s > line for s in slice_lines)
+            ):
+                self.add(
+                    "FC017", "medium", line,
+                    "Series resampled/interpolated before the cut/split",
+                    self.snippet(line),
+                    "Interpolation kernels read future samples. Cut/split first, "
+                    "or use causal forward-only resampling for features.",
+                )
+
+            # FC018: centered smoothing before the window cut.
+            if name in SMOOTHERS or (
+                name == "convolve"
+                and isinstance(_keyword(call, "mode"), ast.Constant)
+                and _keyword(call, "mode").value == "same"
+            ):
+                later = [s for s in slice_lines if s > line]
+                earlier = [s for s in slice_lines if s < line]
+                if later and not earlier:
+                    self.add(
+                        "FC018", "high", line,
+                        "Centered smoothing over the full signal before the window cut",
+                        self.snippet(line),
+                        "This smoother reads future samples around every point. "
+                        "Cut at the decision time first, or use a causal filter.",
+                    )
+
+            # FC019: spatial filters (ICA/CSP/...) fitted before the split.
+            if fit_like and isinstance(call.func, ast.Attribute) \
+                    and isinstance(call.func.value, ast.Call) \
+                    and _call_name(call.func.value) in SPATIAL \
+                    and first_split is not None and line < first_split:
+                self.add(
+                    "FC019", "high", line,
+                    "Spatial filter (ICA/CSP/...) fitted on all data before the split",
+                    self.snippet(line),
+                    "Fit spatial filters inside the training fold/CV pipeline; "
+                    "held-out recordings must not shape the components.",
+                )
+
+            # FC020: point-in-time join reading the future.
+            if name == "merge_asof":
+                direction = _keyword(call, "direction")
+                if isinstance(direction, ast.Constant) and direction.value in ("forward", "nearest"):
+                    self.add(
+                        "FC020", "high", line,
+                        f"merge_asof direction='{direction.value}' joins future records",
+                        self.snippet(line),
+                        "Use direction='backward' so each row only joins data "
+                        "that existed at prediction time.",
                     )
 
             # FC007: choosing threshold / operating point on the test set.

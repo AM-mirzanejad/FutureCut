@@ -25,3 +25,9 @@ jobs:
           if futurecut scan examples/leaky_pipeline.py; then
             echo "expected leakage findings" && exit 1
           fi
+      - name: FutureCut scans itself clean
+        run: futurecut scan src
+      - name: SARIF output is valid JSON
+        run: futurecut scan examples/leaky_pipeline.py --format sarif --fail-on never | python -m json.tool > /dev/null
+      - name: Demo runs
+        run: futurecut demo

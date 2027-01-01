@@ -120,6 +120,78 @@ def check_split(
                         "measured after the outcome. If so, remove it.",
                 ))
 
+    feature_cols = [c for c in columns if c != target]
+
+    # DC005: near-duplicate rows (all but one feature identical).
+    if len(feature_cols) >= 4 and not overlap:
+        near = 0
+        for drop in feature_cols:
+            cols = [c for c in feature_cols if c != drop]
+            train_sub = {_row_key(r, cols) for r in train}
+            near = max(near, sum(1 for r in test if _row_key(r, cols) in train_sub))
+        if near:
+            findings.append(Finding(
+                rule="DC005", severity="medium", path=label, line=0,
+                title="Near-duplicate rows across train/test",
+                evidence=f"{near} test row(s) match a train row on all but one "
+                         f"feature column",
+                fix="Check duplicated entities or overlapping windows; split "
+                    "by entity or time.",
+            ))
+
+    # DC006: identical features, conflicting labels.
+    if target and target in columns:
+        train_labels: dict[tuple[str, ...], set[str]] = defaultdict(set)
+        for r in train:
+            train_labels[_row_key(r, feature_cols)].add((r.get(target) or "").strip())
+        conflicts = sum(
+            1 for r in test
+            if _row_key(r, feature_cols) in train_labels
+            and (r.get(target) or "").strip() not in train_labels[_row_key(r, feature_cols)]
+        )
+        if conflicts:
+            findings.append(Finding(
+                rule="DC006", severity="medium", path=label, line=0,
+                title="Identical features with conflicting labels across the split",
+                evidence=f"{conflicts} test row(s) duplicate train features "
+                         f"but carry a different '{target}'",
+                fix="Resolve label conflicts and deduplicate before splitting.",
+            ))
+
+    # DC007: distribution shift per numeric column (PSI).
+    for col in feature_cols:
+        if col == group or col == time:
+            continue
+        try:
+            train_vals = sorted(float(r[col]) for r in train if r.get(col))
+            test_vals = [float(r[col]) for r in test if r.get(col)]
+        except (ValueError, TypeError):
+            continue
+        if len(train_vals) < 50 or len(test_vals) < 20:
+            continue
+        cuts = [train_vals[int(len(train_vals) * q / 10)] for q in range(1, 10)]
+        if len(set(cuts)) < 5:
+            continue
+
+        def bucket(v: float) -> int:
+            return sum(1 for c in cuts if v > c)
+
+        train_counts = Counter(bucket(v) for v in train_vals)
+        test_counts = Counter(bucket(v) for v in test_vals)
+        psi = 0.0
+        for b in range(10):
+            p = max(train_counts.get(b, 0) / len(train_vals), 1e-4)
+            q = max(test_counts.get(b, 0) / len(test_vals), 1e-4)
+            psi += (q - p) * math.log(q / p)
+        if psi >= 0.25:
+            findings.append(Finding(
+                rule="DC007", severity="medium", path=label, line=0,
+                title=f"Train/test distribution shift in '{col}'",
+                evidence=f"PSI = {psi:.2f} (>= 0.25 is a large shift)",
+                fix="Check whether the split is representative. For time "
+                    "data this may be real drift: report it, do not hide it.",
+            ))
+
     # DC004: test period starts before train period ends.
     if time and time in columns:
         train_times = sorted((r.get(time) or "").strip() for r in train if r.get(time))

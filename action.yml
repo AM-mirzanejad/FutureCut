@@ -1,5 +1,9 @@
 name: FutureCut leakage audit
 description: Fail CI when ML code leaks — causality, split, group and threshold leakage.
+author: AmirHosein Mirzanejad
+branding:
+  icon: scissors
+  color: red
 inputs:
   path:
     description: File or directory to scan
@@ -9,10 +13,14 @@ inputs:
     description: "Severity that fails the job: high, medium or never"
     required: false
     default: "high"
+  format:
+    description: "Report format: text, json, markdown, sarif, github, html, junit"
+    required: false
+    default: "github"
 runs:
   using: composite
   steps:
     - shell: bash
       run: |
         python -m pip install --quiet "${{ github.action_path }}"
-        futurecut scan "${{ inputs.path }}" --fail-on "${{ inputs.fail-on }}"
+        futurecut scan "${{ inputs.path }}" --fail-on "${{ inputs.fail-on }}" --format "${{ inputs.format }}"

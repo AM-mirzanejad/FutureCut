@@ -1,0 +1,7 @@
+- id: futurecut
+  name: FutureCut leakage audit
+  description: Fail when ML code leaks — causality, split, group and threshold leakage.
+  entry: futurecut scan
+  language: python
+  types_or: [python, jupyter]
+  pass_filenames: true

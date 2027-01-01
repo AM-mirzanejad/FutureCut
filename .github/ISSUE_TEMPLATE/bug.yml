@@ -1,0 +1,11 @@
+name: Bug report
+description: Crash, wrong output, or broken integration
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes: { label: What happened, and what did you expect? }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: FutureCut version and Python version, placeholder: "futurecut 0.2.0, Python 3.12" }

@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to FutureCut are documented here.
+Format follows [Keep a Changelog](https://keepachangelog.com); versions follow SemVer.
+
+## [0.2.0] - 2027-01-01
+### Added
+- Rules FC012–FC020: whole-recording normalization, augmentation before
+  split, target encoding on all data, overlapping windows + random split,
+  model selection on test, resampling before cut, centered smoothing,
+  spatial filters (ICA/CSP) fitted on all data, merge_asof from the future.
+- FC002 now catches backward fill; FC009 catches models fitted on test.
+- Data checks DC005 near-duplicates, DC006 conflicting labels,
+  DC007 distribution shift (PSI).
+- Output formats: SARIF (GitHub code scanning), GitHub annotations,
+  single-file HTML report, JUnit XML.
+- `futurecut rules`, `futurecut explain <RULE>`, `futurecut demo`.
+- `--select/--ignore/--exclude`, `--baseline/--write-baseline`,
+  `--output`, and `[tool.futurecut]` config in pyproject.toml.
+- pre-commit hook, issue/PR templates, CITATION.cff, rule reference docs,
+  benchmark corpus, PyPI trusted-publishing workflow.
+
+## [0.1.0] - 2027-01-01
+### Added
+- First release: zero-dependency CLI with 11 code rules (FC001–FC011) and
+  4 CSV split checks (DC001–DC004), Agent Skill, GitHub Action,
+  English/Persian READMEs, leaky/clean examples.

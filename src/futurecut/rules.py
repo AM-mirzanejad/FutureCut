@@ -1,0 +1,168 @@
+"""Rule registry: single source of truth for `futurecut rules`,
+`futurecut explain <RULE>`, SARIF output and the docs."""
+from __future__ import annotations
+
+RULES: dict[str, dict[str, str]] = {
+    "FC001": {
+        "name": "zero-phase-filter-before-cut",
+        "severity": "high",
+        "summary": "Zero-phase (non-causal) filter runs before the analysis window is cut, so samples after the decision time shape features before it.",
+        "fix": "Truncate at the decision time first, then filter only what you may see.",
+    },
+    "FC002": {
+        "name": "feature-reads-future",
+        "severity": "high",
+        "summary": "A feature reads future values: negative shift, centered rolling window, backward fill or backward interpolation.",
+        "fix": "Use lags and trailing windows only; a feature at time t may use data available at t.",
+    },
+    "FC003": {
+        "name": "preprocessor-before-split",
+        "severity": "high",
+        "summary": "Scaler/imputer/encoder/PCA fitted on all rows before the train/test split.",
+        "fix": "Split first; fit on train only, ideally inside a Pipeline.",
+    },
+    "FC004": {
+        "name": "resampler-before-split",
+        "severity": "high",
+        "summary": "SMOTE/oversampling applied before the split, so synthetic neighbours of test rows enter training.",
+        "fix": "Resample the training fold only, inside an imblearn Pipeline.",
+    },
+    "FC005": {
+        "name": "feature-selection-before-split",
+        "severity": "high",
+        "summary": "Feature selection saw the test labels before the split.",
+        "fix": "Select features on train only, inside a Pipeline.",
+    },
+    "FC006": {
+        "name": "random-split-with-groups",
+        "severity": "high",
+        "summary": "Random split although an entity id (patient/subject/user/...) is present; the same entity lands on both sides.",
+        "fix": "GroupShuffleSplit / StratifiedGroupKFold with groups=.",
+    },
+    "FC007": {
+        "name": "threshold-from-test",
+        "severity": "high",
+        "summary": "Operating point / threshold derived from the test set.",
+        "fix": "Choose the threshold on validation, lock it, touch test once.",
+    },
+    "FC008": {
+        "name": "test-as-validation",
+        "severity": "high",
+        "summary": "Test set passed as eval_set/validation_data: early stopping on test is training on test.",
+        "fix": "Carve validation out of train.",
+    },
+    "FC009": {
+        "name": "fit-on-test",
+        "severity": "high",
+        "summary": "A transformer or model is fitted on test data.",
+        "fix": "Fit on train, transform/predict test. Never the reverse.",
+    },
+    "FC010": {
+        "name": "shuffled-time-split",
+        "severity": "medium",
+        "summary": "Shuffled split on time-stamped data; the future trains the past.",
+        "fix": "Split by time: shuffle=False or TimeSeriesSplit.",
+    },
+    "FC011": {
+        "name": "notebook-out-of-order",
+        "severity": "medium",
+        "summary": "Notebook cells were not executed top to bottom; saved outputs may not reproduce.",
+        "fix": "Restart the kernel and Run All before trusting any number.",
+    },
+    "FC012": {
+        "name": "whole-recording-normalization",
+        "severity": "high",
+        "summary": "Signal normalized / baseline-corrected with statistics of the whole recording before the window is cut; future samples set the scale of past features.",
+        "fix": "Cut at the decision time first, or estimate normalization from a causal baseline window only.",
+    },
+    "FC013": {
+        "name": "augmentation-before-split",
+        "severity": "high",
+        "summary": "Data augmentation runs before the split, so augmented copies of test items enter training.",
+        "fix": "Split first; augment the training fold only.",
+    },
+    "FC014": {
+        "name": "target-encoding-on-all-data",
+        "severity": "high",
+        "summary": "Target/mean encoding computed with groupby-transform over all rows, including held-out labels.",
+        "fix": "Compute encodings out-of-fold on train only; apply the mapping to test.",
+    },
+    "FC015": {
+        "name": "overlapping-windows-random-split",
+        "severity": "medium",
+        "summary": "Overlapping sliding windows are then split randomly; near-identical windows land on both sides.",
+        "fix": "Split by recording/entity or by time before windowing, or use non-overlapping windows with a purge gap.",
+    },
+    "FC016": {
+        "name": "model-selection-on-test",
+        "severity": "high",
+        "summary": "Hyperparameter search or model comparison scored on the test set.",
+        "fix": "Select on validation / cross-validation inside train; report test once.",
+    },
+    "FC017": {
+        "name": "resample-before-cut",
+        "severity": "medium",
+        "summary": "Series resampled/interpolated over its full length before the window cut or split; interpolation kernels read future samples.",
+        "fix": "Cut/split first, or use causal (forward-only) resampling for features.",
+    },
+    "FC018": {
+        "name": "noncausal-smoothing-before-cut",
+        "severity": "high",
+        "summary": "Centered smoothing (Savitzky-Golay, median/Wiener filter, same-mode convolution, Gaussian filter) over the full signal before the window is cut reads future samples.",
+        "fix": "Cut at the decision time first, or use a causal filter that only looks backward.",
+    },
+    "FC019": {
+        "name": "spatial-filter-fitted-on-all-data",
+        "severity": "high",
+        "summary": "ICA/CSP/xDAWN or similar spatial filter fitted on all recordings before the split; held-out data shapes the components.",
+        "fix": "Fit spatial filters inside the training fold / CV pipeline.",
+    },
+    "FC020": {
+        "name": "point-in-time-join-from-future",
+        "severity": "high",
+        "summary": "merge_asof with direction='forward' (or nearest) joins each row to a future record.",
+        "fix": "Use direction='backward' so features only join data that existed at prediction time.",
+    },
+    "DC001": {
+        "name": "identical-rows-in-split",
+        "severity": "high",
+        "summary": "Identical rows appear in both train and test CSVs.",
+        "fix": "Deduplicate before splitting; check for duplicated entities.",
+    },
+    "DC002": {
+        "name": "group-overlap-in-split",
+        "severity": "high",
+        "summary": "The same entity (group column) appears in train and test.",
+        "fix": "Split by entity, not by row.",
+    },
+    "DC003": {
+        "name": "feature-determines-target",
+        "severity": "high",
+        "summary": "A feature perfectly determines the target (or |r| >= 0.98): a label proxy leaked into the features.",
+        "fix": "Drop the proxy; it will not exist at prediction time in that form.",
+    },
+    "DC004": {
+        "name": "test-period-overlaps-train",
+        "severity": "high",
+        "summary": "Test timestamps overlap or precede the training period.",
+        "fix": "Test must start after train ends for a forecasting claim.",
+    },
+    "DC005": {
+        "name": "near-duplicate-rows-in-split",
+        "severity": "medium",
+        "summary": "Test rows are near-duplicates of train rows on almost every column.",
+        "fix": "Check duplicated entities / overlapping windows; split by entity or time.",
+    },
+    "DC006": {
+        "name": "conflicting-labels",
+        "severity": "medium",
+        "summary": "Identical feature rows carry different target values across the split.",
+        "fix": "Resolve label conflicts and deduplicate before splitting.",
+    },
+    "DC007": {
+        "name": "train-test-distribution-shift",
+        "severity": "medium",
+        "summary": "A numeric column's distribution differs strongly between train and test (PSI >= 0.25).",
+        "fix": "Check whether the split is representative; for time data this may be real drift — report it, do not hide it.",
+    },
+}
