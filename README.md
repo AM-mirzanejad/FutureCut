@@ -3,9 +3,9 @@
 **Your features saw the future. Cut it out.**
 
 FutureCut audits ML code, notebooks and train/test splits for data leakage —
-with a causality-first focus on signal and time-series pipelines (ECG, EEG,
-wearables, ICU alarms, finance), where the most dangerous leak is invisible:
-your features quietly used samples from *after* the decision time.
+with a causality-first focus on signal and time-series pipelines, where the
+most dangerous leak is invisible: your features quietly used samples from
+*after* the decision time.
 
 It ships as three things in one repo:
 
@@ -14,21 +14,22 @@ It ships as three things in one repo:
    explain the mechanism, patch it, and re-run the scan.
 3. **A GitHub Action** — fail the PR that introduces leakage.
 
-## The bug that started this
+## The leak your split can't see
 
-An ICU ECG alarm model. Features from the 30 seconds *before* the alarm
-(t = 270–300s), official patient-disjoint split, scaler and SMOTE fitted on
-train only, threshold chosen on validation. Textbook-clean — except one line:
+Imagine a model that must decide at t = 300s, using only the 30 seconds
+before it. The split is group-disjoint, the scaler and SMOTE are fitted on
+train only, the threshold is chosen on validation. Textbook-clean — except
+one line:
 
 ```python
-cleaned = sosfiltfilt(sos, signal_360s)           # zero-phase filter
-pre_alarm = cleaned[int(270*fs):int(300*fs)]      # window cut AFTER
+cleaned = sosfiltfilt(sos, signal)             # zero-phase filter
+window = cleaned[int(270*fs):int(300*fs)]      # window cut AFTER
 ```
 
 `sosfiltfilt` is non-causal: it filters forward *and backward*. Samples from
-t = 300–360s — after the alarm — influenced the "pre-alarm" features. The
-split was honest; the features were not. FutureCut exists to catch exactly
-this class of leak, plus the classic ones.
+after t = 300s influenced the features that were supposed to come only from
+before it. The split was honest; the features were not. FutureCut exists to
+catch exactly this class of leak, plus the classic ones.
 
 ## Quick start
 
@@ -38,17 +39,17 @@ futurecut scan .
 ```
 
 ```text
-$ futurecut scan examples/leaky_ecg.py
-✗ [HIGH] FC001  examples/leaky_ecg.py:17
+$ futurecut scan examples/leaky_pipeline.py
+✗ [HIGH] FC001  examples/leaky_pipeline.py:17
     Zero-phase filter runs before the window is cut
-    evidence: cleaned = sosfiltfilt(sos, signal_360s)  (window slice follows on line 18)
+    evidence: cleaned = sosfiltfilt(sos, signal)  (window slice follows on line 18)
     fix: Truncate the signal at the decision time FIRST, then filter...
 
-✗ [HIGH] FC003  examples/leaky_ecg.py:24
+✗ [HIGH] FC003  examples/leaky_pipeline.py:24
     Preprocessor fitted before the train/test split
-✗ [HIGH] FC004  examples/leaky_ecg.py:25
+✗ [HIGH] FC004  examples/leaky_pipeline.py:25
     Resampler applied before the train/test split
-✗ [HIGH] FC006  examples/leaky_ecg.py:26
+✗ [HIGH] FC006  examples/leaky_pipeline.py:26
     Random split although 'patient_id' is present
 
 5 high, 0 medium, 0 low (5 total)
@@ -111,8 +112,8 @@ the lie.
 
 ## Examples
 
-- [`examples/leaky_ecg.py`](examples/leaky_ecg.py) — five leaks, one pipeline
-- [`examples/clean_ecg.py`](examples/clean_ecg.py) — the same pipeline, honest; FutureCut stays silent
+- [`examples/leaky_pipeline.py`](examples/leaky_pipeline.py) — five leaks, one pipeline
+- [`examples/clean_pipeline.py`](examples/clean_pipeline.py) — the same pipeline, honest; FutureCut stays silent
 - [`examples/train.csv`](examples/train.csv) / [`test.csv`](examples/test.csv) — duplicate row, patient overlap, post-outcome column
 
 ## Contributing

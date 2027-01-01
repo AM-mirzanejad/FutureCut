@@ -1,7 +1,7 @@
-"""A realistic ICU ECG alarm pipeline — with a causality leak.
+"""A realistic signal-ML pipeline — with a causality leak.
 
-The alarm fires at t=300s. Features must come from t<=300s only.
-Run:  futurecut scan examples/leaky_ecg.py
+The decision happens at t=300s. Features must come from t<=300s only.
+Run:  futurecut scan examples/leaky_pipeline.py
 """
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
@@ -12,11 +12,11 @@ from sklearn.preprocessing import StandardScaler
 from imblearn.over_sampling import SMOTE
 
 
-def extract_features(signal_360s, fs=250):
+def extract_features(signal, fs=250):
     sos = butter(4, [0.5, 40], btype="bandpass", fs=fs, output="sos")
-    cleaned = sosfiltfilt(sos, signal_360s)          # non-causal filter...
-    pre_alarm = cleaned[int(270 * fs):int(300 * fs)]  # ...window cut AFTER
-    return np.array([pre_alarm.mean(), pre_alarm.std(), np.abs(pre_alarm).max()])
+    cleaned = sosfiltfilt(sos, signal)          # non-causal filter...
+    window = cleaned[int(270 * fs):int(300 * fs)]  # ...window cut AFTER
+    return np.array([window.mean(), window.std(), np.abs(window).max()])
 
 
 def main(X, y, patient_id):

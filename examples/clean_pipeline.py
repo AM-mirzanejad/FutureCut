@@ -10,10 +10,10 @@ from imblearn.over_sampling import SMOTE
 from imblearn.pipeline import Pipeline as ImbPipeline
 
 
-def extract_features(signal_360s, fs=250):
-    pre_alarm_raw = signal_360s[int(270 * fs):int(300 * fs)]  # cut FIRST
+def extract_features(signal, fs=250):
+    window_raw = signal[int(270 * fs):int(300 * fs)]  # cut FIRST
     sos = butter(4, [0.5, 40], btype="bandpass", fs=fs, output="sos")
-    cleaned = sosfiltfilt(sos, pre_alarm_raw)  # filter only what we may see
+    cleaned = sosfiltfilt(sos, window_raw)  # filter only what we may see
     return np.array([cleaned.mean(), cleaned.std(), np.abs(cleaned).max()])
 
 

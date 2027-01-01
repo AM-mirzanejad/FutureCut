@@ -10,7 +10,7 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 authors = [{ name = "AmirHosein Mirzanejad" }]
-keywords = ["data-leakage", "machine-learning", "ecg", "time-series", "agent-skills", "evaluation"]
+keywords = ["data-leakage", "machine-learning", "signal-processing", "time-series", "agent-skills", "evaluation"]
 classifiers = [
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",

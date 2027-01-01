@@ -69,9 +69,9 @@ class CodeRules(unittest.TestCase):
         self.assertNotIn("FC002", rules(src))
 
     def test_examples(self):
-        leaky = {f.rule for f in scan_path(ROOT / "examples" / "leaky_ecg.py")}
+        leaky = {f.rule for f in scan_path(ROOT / "examples" / "leaky_pipeline.py")}
         self.assertTrue({"FC001", "FC003", "FC004", "FC006"} <= leaky)
-        clean = [f for f in scan_path(ROOT / "examples" / "clean_ecg.py")
+        clean = [f for f in scan_path(ROOT / "examples" / "clean_pipeline.py")
                  if f.severity == "high"]
         self.assertEqual(clean, [])
 

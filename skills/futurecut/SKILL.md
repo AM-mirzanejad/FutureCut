@@ -1,6 +1,6 @@
 ---
 name: futurecut
-description: Audit ML code, notebooks and train/test splits for data leakage — especially causality leaks in signal and time-series pipelines (zero-phase filtering before the window cut, future shifts, centered rolling), preprocessing/SMOTE/feature-selection fitted before the split, patient/group overlap, and thresholds tuned on test. Use when the user asks whether a model score is honest, before reporting results, or when reviewing ECG/EEG/wearable/ICU/finance ML code. Finds the leak, explains the mechanism, patches it, and re-runs the scan.
+description: Audit ML code, notebooks and train/test splits for data leakage — especially causality leaks in signal and time-series pipelines (zero-phase filtering before the window cut, future shifts, centered rolling), preprocessing/SMOTE/feature-selection fitted before the split, patient/group overlap, and thresholds tuned on test. Use when the user asks whether a model score is honest, before reporting results, or when reviewing signal/time-series ML code. Finds the leak, explains the mechanism, patches it, and re-runs the scan.
 ---
 
 # FutureCut — your features saw the future. Cut it out.
