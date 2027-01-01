@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.2
+
+- Held-out validation on 14 new repos: strict leakage precision 21.6%
+  (vs 36.4% on the tuned set); fixes from that round: local
+  `train_test_split` shadowing, bare `*_id` identifiers (seed/auth)
+  no longer trigger group rules, demo/gallery resampling without
+  evaluation or split suppressed, downstream-evaluation gate for
+  medium FC001/FC003, FC027 confidence lowered.
+
+
 All notable changes to FutureCut are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com); versions follow SemVer.
 

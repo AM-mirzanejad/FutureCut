@@ -164,6 +164,7 @@ RULES: dict[str, dict[str, str]] = {
     "FC027": {
         "name": "validation-split-shuffles-time",
         "severity": "medium",
+        "confidence": "low",
         "summary": "Keras validation_split takes the LAST rows before shuffling; with time-ordered or class-ordered data the validation set is unrepresentative, and with shuffle it leaks future into training.",
         "fix": "Pass an explicit, time- or group-aware validation set.",
     },

@@ -167,6 +167,23 @@ class _FileScan:
         if rule in ("FC003", "FC022", "FC025") and severity == "medium" \
                 and not self.has_evaluation and len(self.lines) > 40:
             return
+        if rule == "FC010" and "def train_test_split" in self.source:
+            return  # local chronological splitter shadows sklearn name
+        if rule in ("FC004", "FC030") and len(self.lines) > 40 \
+                and not self.has_evaluation \
+                and "train_test_split" not in self.source:
+            return  # demo/gallery code, nothing evaluated downstream
+        if rule in ("FC006", "FC029") and not re.search(
+                r"['\"][a-z_]*_id['\"]|groupby\([^)]*_id|"
+                r"\b(patient|subject|group|hospital|site|device|recording|"
+                r"session_group|trial|episode|admission)_id\b",
+                self.source):
+            return  # *_id is a bare identifier (seed/auth), not a data column
+        if rule in ("FC003", "FC001") and severity == "medium" \
+                and len(self.lines) > 40 and not re.search(
+                r"\.score\(|cross_val|accuracy|roc_auc|\.predict\(",
+                "\n".join(self.lines[line:])):
+            return  # no downstream evaluation consumes this fit
         if rule == "FC041" and not self.has_evaluation \
                 and len(self.lines) > 40:
             return
