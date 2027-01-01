@@ -94,6 +94,8 @@ catch exactly this class of leak, plus the classic ones.
 | GitHub Action | `uses: AM-mirzanejad/FutureCut@v0.4.0` |
 | pre-commit | see snippet below |
 | MCP server | `futurecut mcp` (stdio) — tools: scan_code, scan_path, explain_rule |
+
+MCP Registry name: `mcp-name: io.github.AM-mirzanejad/futurecut`
 | pytest | `from futurecut.testing import assert_no_leakage` |
 | Jupyter | `%load_ext futurecut.magic` then `%%futurecut` |
 | VS Code | extension in [`vscode/`](vscode/) — inline diagnostics on save |
