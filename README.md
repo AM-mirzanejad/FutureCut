@@ -136,7 +136,7 @@ steps:
 
 ## What it catches
 
-33 code rules + 9 data checks. Full reference with fixes:
+36 code rules + 9 data checks. Full reference with fixes:
 [`docs/rules.md`](docs/rules.md), or `futurecut rules` / `futurecut explain FC001`.
 
 | ID | Leak |

@@ -5,12 +5,12 @@ by package presence/downloads.
 
 ## Prerequisite (maintainer, one-time)
 - [x] PyPI pending publisher for `futurecut` → releases publish automatically
-- [ ] GitHub Pages (main, /docs) → playground live
+- [x] GitHub Pages (main, /docs) → playground live
 - [ ] Repo social preview upload (docs/social-preview.png)
 - [ ] Pin FutureCut on the profile
 
 ## Registries (no review / instant)
-- [ ] Official MCP Registry: `mcp-publisher publish` with `server.json`
+- [x] Official MCP Registry (io.github.AM-mirzanejad/futurecut, v0.4.4): `mcp-publisher publish` with `server.json`
       (name `io.github.AM-mirzanejad/futurecut`); Glama/PulseMCP auto-ingest
 - [ ] Glama: claim listing at glama.ai/mcp/servers (needed for awesome-mcp badge)
 - [ ] awesomeskills.dev/en/submit — paste repo-root URL

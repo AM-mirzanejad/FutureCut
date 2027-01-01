@@ -255,3 +255,12 @@ A column is constant or unique per row (ID-like); it cannot generalize and may e
 Two feature columns are near-perfectly correlated (|r| >= 0.99): one is likely derived from the other, possibly after the outcome.
 
 **Fix:** Keep one; verify the survivor exists at prediction time.
+
+## FC034 tainted-value-split (high)
+A value produced by preprocessing fitted on all rows is renamed/copied and only then split; taint tracking follows it through aliases. Split the raw data first, then preprocess train only.
+
+## FC035 wrapper-hides-preprocessing (high)
+A local helper function hides fit_transform/filtfilt/SMOTE inside and is called before the split. Split first, then call the helper on train only, or move it into a Pipeline.
+
+## FC036 imported-wrapper-preprocessing (high)
+An imported helper defined in another project file hides preprocessing and runs before the split. Split first, then call the helper on train only.

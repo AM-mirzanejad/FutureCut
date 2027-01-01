@@ -85,8 +85,34 @@ def _is_false(node) -> bool:
     return isinstance(node, ast.Constant) and node.value is False
 
 
+LEAK_PRIMITIVES = {"fit_transform", "fit_resample", "filtfilt", "sosfiltfilt"}
+
+
+def collect_wrappers(source: str) -> set[str]:
+    """Names of functions whose body hides a leak primitive.
+
+    A wrapper like ``def prep(df): return scaler.fit_transform(df)`` makes
+    the call site look innocent; knowing the name lets the scanner flag
+    calls that run before the split, including from other files.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    wrappers: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call) and _call_name(sub) in LEAK_PRIMITIVES:
+                    wrappers.add(node.name)
+                    break
+    return wrappers
+
+
 class _FileScan:
-    def __init__(self, path: str, source: str, line_offset: int = 0):
+    def __init__(self, path: str, source: str, line_offset: int = 0,
+                 known_wrappers: set[str] | None = None):
+        self.known_wrappers = known_wrappers or set()
         self.path = path
         self.source = source
         self.lines = source.splitlines()
@@ -602,11 +628,90 @@ class _FileScan:
                             "Early stopping on test is training on test. Carve a "
                             "validation set out of train instead.",
                         )
+        self._taint_pass(tree, first_split)
         return self.findings
 
+    def _taint_pass(self, tree, first_split) -> None:
+        """Track values produced by leak primitives through aliases.
 
-def scan_source(path: str, source: str) -> list[Finding]:
-    return _FileScan(path, source).run()
+        Direct ``fit_transform`` before the split is already FC003; this
+        pass catches what renaming hides: the tainted value is assigned,
+        copied, passed through a helper, and only then split.
+        """
+        local_wrappers = collect_wrappers(self.source)
+        wrappers = local_wrappers | self.known_wrappers
+        if first_split is None:
+            return
+        # Wrapper calls before the split.
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or node.lineno >= first_split:
+                continue
+            name = _call_name(node)
+            if name in local_wrappers:
+                self.add(
+                    "FC035", "high", node.lineno,
+                    f"Helper '{name}()' hides preprocessing and runs before the split",
+                    self.snippet(node.lineno),
+                    "The helper fits on everything it is given. Split first, "
+                    "then call it on train only (or move it into a Pipeline).",
+                )
+            elif name in self.known_wrappers:
+                self.add(
+                    "FC036", "high", node.lineno,
+                    f"Imported helper '{name}()' hides preprocessing and runs before the split",
+                    self.snippet(node.lineno),
+                    "That helper (defined in another file) fits on all rows. "
+                    "Split first, then call it on train only.",
+                )
+        # Taint propagation through assignments, in source order.
+        assigns = [n for n in ast.walk(tree)
+                   if isinstance(n, (ast.Assign, ast.AnnAssign))]
+        assigns.sort(key=lambda n: (n.lineno, n.col_offset))
+        tainted: dict[str, str] = {}  # var -> origin kind
+        for node in assigns:
+            if node.lineno >= first_split:
+                continue
+            value = node.value
+            if value is None:
+                continue
+            origin = None
+            for sub in ast.walk(value):
+                if isinstance(sub, ast.Call):
+                    cname = _call_name(sub)
+                    if cname in wrappers:
+                        origin = "wrapper"
+                    elif cname in LEAK_PRIMITIVES and origin is None:
+                        origin = "direct"
+                elif isinstance(sub, ast.Name) and sub.id in tainted:
+                    origin = "alias"
+            if origin is None:
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                for sub in ast.walk(target):
+                    if isinstance(sub, ast.Name):
+                        tainted[sub.id] = origin
+        if not tainted:
+            return
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _call_name(node) == "train_test_split":
+                for arg_name in _arg_names(node):
+                    if tainted.get(arg_name) in ("alias", "wrapper"):
+                        self.add(
+                            "FC034", "high", node.lineno,
+                            f"'{arg_name}' was produced by preprocessing fitted "
+                            "on all rows before this split",
+                            self.snippet(node.lineno),
+                            "Renaming does not remove the leak: the values "
+                            "already absorbed test-set statistics. Split the "
+                            "raw data first, then preprocess train only.",
+                        )
+                        break
+
+
+def scan_source(path: str, source: str,
+                known_wrappers: set[str] | None = None) -> list[Finding]:
+    return _FileScan(path, source, known_wrappers=known_wrappers).run()
 
 
 def scan_notebook(path: Path) -> list[Finding]:
@@ -648,9 +753,23 @@ def scan_path(path: Path) -> list[Finding]:
         return []
     findings: list[Finding] = []
     skip = {".git", ".venv", "venv", "__pycache__", "node_modules", ".tox"}
-    for child in sorted(path.rglob("*")):
-        if any(part in skip for part in child.parts):
-            continue
-        if child.is_file() and child.suffix in (".py", ".ipynb"):
-            findings.extend(scan_path(child))
+    files = [c for c in sorted(path.rglob("*"))
+             if not any(part in skip for part in c.parts)
+             and c.is_file() and c.suffix in (".py", ".ipynb")]
+    # Cross-file pass: helpers defined anywhere in the project that hide
+    # a leak primitive are known wrappers in every other file.
+    wrappers: set[str] = set()
+    for child in files:
+        if child.suffix == ".py":
+            wrappers |= collect_wrappers(
+                child.read_text(encoding="utf-8", errors="replace"))
+    for child in files:
+        if child.suffix == ".py":
+            findings.extend(scan_source(
+                str(child),
+                child.read_text(encoding="utf-8", errors="replace"),
+                known_wrappers=wrappers,
+            ))
+        else:
+            findings.extend(scan_notebook(child))
     return findings

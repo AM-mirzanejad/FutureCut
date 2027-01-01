@@ -201,6 +201,24 @@ RULES: dict[str, dict[str, str]] = {
         "summary": "Label built from a future horizon (shift(-h)) but the split/CV has no purge gap, so training labels overlap the test period.",
         "fix": "Use TimeSeriesSplit(gap=h) or purge horizon-overlapping rows at the boundary.",
     },
+    "FC034": {
+        "name": "tainted-value-split",
+        "severity": "high",
+        "summary": "A value produced by preprocessing fitted on all rows is renamed/copied and only then split; taint tracking follows it through aliases.",
+        "fix": "Split the raw data first, then preprocess train only.",
+    },
+    "FC035": {
+        "name": "wrapper-hides-preprocessing",
+        "severity": "high",
+        "summary": "A local helper function hides fit_transform/filtfilt/SMOTE inside and is called before the split.",
+        "fix": "Split first, then call the helper on train only, or move it into a Pipeline.",
+    },
+    "FC036": {
+        "name": "imported-wrapper-preprocessing",
+        "severity": "high",
+        "summary": "An imported helper defined in another project file hides preprocessing and runs before the split.",
+        "fix": "Split first, then call the helper on train only.",
+    },
     "DC001": {
         "name": "identical-rows-in-split",
         "severity": "high",
