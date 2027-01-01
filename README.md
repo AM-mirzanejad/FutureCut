@@ -60,6 +60,13 @@ Check a split at the data level too:
 futurecut data train.csv test.csv --target label --group patient_id --time timestamp
 ```
 
+## Evidence it is everywhere
+
+We scanned 200 public Python files that combine zero-phase filtering with
+ML code: **about 1 in 3 contained a high-severity leakage pattern**, and
+the dominant one was filtering before the window cut. Methodology and
+honest limitations: [`docs/study.md`](docs/study.md).
+
 ## The leak your split can't see
 
 Imagine a model that must decide at t = 300s, using only the 30 seconds
@@ -83,19 +90,22 @@ catch exactly this class of leak, plus the classic ones.
 |---|---|
 | CLI | `pip install git+https://github.com/AM-mirzanejad/FutureCut` |
 | Agent Skill | `npx skills add AM-mirzanejad/FutureCut` |
-| GitHub Action | `uses: AM-mirzanejad/FutureCut@v0.3.0` |
+| GitHub Action | `uses: AM-mirzanejad/FutureCut@v0.4.0` |
 | pre-commit | see snippet below |
 | MCP server | `futurecut mcp` (stdio) — tools: scan_code, scan_path, explain_rule |
 | pytest | `from futurecut.testing import assert_no_leakage` |
 | Jupyter | `%load_ext futurecut.magic` then `%%futurecut` |
 | VS Code | extension in [`vscode/`](vscode/) — inline diagnostics on save |
 | Playground | [am-mirzanejad.github.io/FutureCut](https://am-mirzanejad.github.io/FutureCut/) |
+| LSP server | `futurecut lsp` — diagnostics in any LSP editor |
+| Docker | `docker build -t futurecut . && docker run --rm -v "$PWD:/work" futurecut scan .` |
+| Scaffold | `futurecut init` — CI workflow + pre-commit config in one command |
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/AM-mirzanejad/FutureCut
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: futurecut
 ```
@@ -114,7 +124,7 @@ permissions:
   security-events: write   # only if you upload SARIF
 steps:
   - uses: actions/checkout@v4
-  - uses: AM-mirzanejad/FutureCut@v0.3.0
+  - uses: AM-mirzanejad/FutureCut@v0.4.0
     with:
       path: .
       fail-on: high
@@ -123,7 +133,7 @@ steps:
 
 ## What it catches
 
-20 code rules + 7 data checks. Full reference with fixes:
+33 code rules + 9 data checks. Full reference with fixes:
 [`docs/rules.md`](docs/rules.md), or `futurecut rules` / `futurecut explain FC001`.
 
 | ID | Leak |
@@ -146,7 +156,9 @@ steps:
 | FC018 | Centered smoothing (Savitzky-Golay, median, Gaussian) before the cut |
 | FC019 | ICA/CSP spatial filters fitted on all recordings |
 | FC020 | `merge_asof(direction='forward')` — point-in-time join from the future |
-| DC001–DC007 | Duplicate & near-duplicate rows, group overlap, target-determining features, temporal overlap, conflicting labels, distribution shift (PSI) in CSV splits |
+| FC021–FC028 | Expanding stats incl. current row, preprocessing before CV, train-set scoring, global outlier clipping, vectorizer before split, duplication oversampling, validation_split, feature built from target |
+| FC029–FC033 | Shuffled KFold ignoring groups/time, train+test concat, stacking on in-sample predictions, post-outcome feature names, label horizon without purge gap |
+| DC001–DC009 | Duplicate & near-duplicate rows, group overlap, target-determining features, temporal overlap, conflicting labels, distribution shift (PSI), constant/ID-like and duplicated columns in CSV splits |
 
 Suppress a reviewed finding with a reason:
 `# futurecut: ignore FC001  # input truncated upstream`.
@@ -215,7 +227,7 @@ That is a bug we want: open a false-positive issue with a minimal snippet.
 - [ ] PyPI release (`pip install futurecut`, `uvx futurecut scan .`)
 - [x] Conservative `--fix` for mechanical cases
 - [ ] VS Code Marketplace + GitHub Action Marketplace listings
-- [ ] Scan study: causality-leak rate across public signal/time-series repos
+- [x] Scan study: causality-leak rate across public signal/time-series repos ([docs/study.md](docs/study.md))
 - [ ] More rules from false-positive/missed-leak reports
 
 ## Contributing

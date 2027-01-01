@@ -26,6 +26,7 @@ RESAMPLERS = {
     "SMOTE", "SMOTENC", "SMOTEENN", "SMOTETomek", "ADASYN",
     "RandomOverSampler", "RandomUnderSampler", "BorderlineSMOTE",
 }
+VECTORIZERS = {"TfidfVectorizer", "CountVectorizer", "HashingVectorizer"}
 SELECTORS = {
     "SelectKBest", "SelectPercentile", "SelectFromModel", "RFE", "RFECV",
     "VarianceThreshold", "mutual_info_classif", "chi2", "f_classif",
@@ -134,10 +135,46 @@ class _FileScan:
                     kind = "resampler"
                 elif ctor in SELECTORS:
                     kind = "selector"
+                elif ctor in VECTORIZERS:
+                    kind = "vectorizer"
+                elif ctor in VECTORIZERS:
+                    kind = "vectorizer"
                 if kind:
                     for target in node.targets:
                         if isinstance(target, ast.Name):
                             kinds[target.id] = kind
+
+        # FC028: feature column computed from the target column.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                    and isinstance(node.targets[0], ast.Subscript):
+                rhs = ast.dump(node.value)
+                if re.search(r"'(label|target|y_true|outcome)'", rhs) \
+                        and not re.search(r"'(label|target|y_true|outcome)'",
+                                          ast.dump(node.targets[0])):
+                    self.add(
+                        "FC028", "high", node.lineno,
+                        "Feature column computed from the target column",
+                        self.snippet(node.lineno),
+                        "Remove it: at prediction time the label does not exist.",
+                    )
+
+        # FC032: post-outcome feature names in a feature list.
+        post_outcome = ("discharge_", "outcome", "future_", "readmitted",  # futurecut: ignore FC032  # rule definition, not a feature list
+                        "length_of_stay", "days_until_", "chargeback_")
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.List, ast.Tuple)):
+                names = [e.value for e in node.elts
+                         if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+                bad = [n for n in names if n.lower().startswith(post_outcome)]
+                if bad and len(names) >= 2:
+                    self.add(
+                        "FC032", "medium", node.lineno,
+                        f"Post-outcome feature name(s) in feature list: {bad}",
+                        self.snippet(node.lineno),
+                        "Prove each exists at prediction time, or drop it. "
+                        "Post-outcome columns are the classic illegitimate feature.",
+                    )
 
         slice_lines = [
             n.lineno for n in ast.walk(tree)
@@ -159,6 +196,10 @@ class _FileScan:
                     kind = "resampler"
                 elif ctor in SELECTORS:
                     kind = "selector"
+                elif ctor in VECTORIZERS:
+                    kind = "vectorizer"
+                elif ctor in VECTORIZERS:
+                    kind = "vectorizer"
 
             # FC001: zero-phase filtering before the analysis window is cut.
             if name in ZERO_PHASE:
@@ -229,11 +270,13 @@ class _FileScan:
             # FC003/FC004/FC005: fitting on all data before the split.
             fit_like = name in ("fit", "fit_transform", "fit_resample")
             if fit_like and kind and first_split is not None and line < first_split:
-                rule = {"preprocessor": "FC003", "resampler": "FC004", "selector": "FC005"}[kind]
+                rule = {"preprocessor": "FC003", "resampler": "FC004",
+                        "selector": "FC005", "vectorizer": "FC025"}[kind]
                 label = {
                     "preprocessor": "Preprocessor fitted before the train/test split",
                     "resampler": "Resampler applied before the train/test split",
                     "selector": "Feature selection run before the train/test split",
+                    "vectorizer": "Text vectorizer fitted before the train/test split",
                 }[kind]
                 self.add(
                     rule, "high", line, label, self.snippet(line),
@@ -245,7 +288,8 @@ class _FileScan:
             ):
                 # No split anywhere in the file: warn, do not convict. The
                 # split may live in another module.
-                rule = {"preprocessor": "FC003", "resampler": "FC004", "selector": "FC005"}[kind]
+                rule = {"preprocessor": "FC003", "resampler": "FC004",
+                        "selector": "FC005", "vectorizer": "FC025"}[kind]
                 self.add(
                     rule, "medium", line,
                     f"{kind.capitalize()} fitted with no split visible in this file",
@@ -418,6 +462,119 @@ class _FileScan:
                         self.snippet(line),
                         "Use direction='backward' so each row only joins data "
                         "that existed at prediction time.",
+                    )
+
+            # FC021: expanding statistics include the current row.
+            if name in ("mean", "std", "sum", "min", "max") \
+                    and "expanding()" in self.snippet(line) \
+                    and "shift" not in self.snippet(line):
+                self.add(
+                    "FC021", "medium", line,
+                    "Expanding-window statistic includes the current row",
+                    self.snippet(line),
+                    "Add .shift(1) so the feature at time t uses only data "
+                    "before t.",
+                )
+
+            # FC022: preprocessing fitted before CV/search on full data.
+            if fit_like and kind and any(
+                _call_name(c) in ("cross_val_score", "cross_validate",
+                                  "GridSearchCV", "RandomizedSearchCV")
+                and c.lineno > line for c in calls
+            ) and first_split is None:
+                self.add(
+                    "FC022", "high", line,
+                    "Preprocessing fitted on full data before cross-validation",
+                    self.snippet(line),
+                    "Put preprocessing inside a Pipeline and pass the pipeline "
+                    "to CV/search, so each fold refits on its train part only.",
+                )
+
+            # FC023: scored on training data.
+            if name == "score" and any("train" in a.lower() for a in args):
+                self.add(
+                    "FC023", "medium", line,
+                    "Model scored on its own training data",
+                    self.snippet(line),
+                    "Report held-out or cross-validated scores; a train score "
+                    "measures memorization.",
+                )
+
+            # FC024: global quantile clipping before split.
+            if name == "clip" and "quantile" in self.snippet(line) \
+                    and first_split is not None and line < first_split:
+                self.add(
+                    "FC024", "medium", line,
+                    "Outlier clipping bounds computed from all rows before the split",
+                    self.snippet(line),
+                    "Compute clipping bounds on train only; apply to test.",
+                )
+
+            # FC026: duplication oversampling before split.
+            if name == "concat" and first_split is not None and line < first_split \
+                    and re.search(r"minority|oversampl|upsampl|duplicate", lower):
+                self.add(
+                    "FC026", "high", line,
+                    "Oversampling by duplication before the split",
+                    self.snippet(line),
+                    "Split first; oversample the training fold only, or "
+                    "identical copies land on both sides.",
+                )
+
+            # FC027: Keras validation_split.
+            if _keyword(call, "validation_split") is not None:
+                self.add(
+                    "FC027", "medium", line,
+                    "validation_split carves validation from ordered data",
+                    self.snippet(line),
+                    "Pass an explicit time- or group-aware validation set; "
+                    "validation_split takes the last rows before shuffling.",
+                )
+
+            # FC029: shuffled KFold ignoring groups/time.
+            if name in ("KFold", "StratifiedKFold") and _is_true(_keyword(call, "shuffle")):
+                hint = next((h for h in GROUP_HINTS + TIME_HINTS if h in lower), None)
+                if hint:
+                    self.add(
+                        "FC029", "high", line,
+                        f"Shuffled {name} although '{hint}' is present",
+                        self.snippet(line),
+                        "Use StratifiedGroupKFold/GroupKFold with groups=, or "
+                        "TimeSeriesSplit for time-ordered data.",
+                    )
+
+            # FC030: train+test concatenated for feature engineering.
+            if name == "concat" and any("train" in a.lower() for a in args) \
+                    and any("test" in a.lower() for a in args):
+                self.add(
+                    "FC030", "high", line,
+                    "Train and test concatenated (feature-engineering contamination)",
+                    self.snippet(line),
+                    "Engineer features on train only and map/apply them to "
+                    "test; concatenated frames let held-out rows shape features.",
+                )
+
+            # FC031: stacking meta-learner on in-sample predictions.
+            if name == "fit" and "predict(" in self.snippet(line) \
+                    and any("train" in a.lower() for a in args):
+                self.add(
+                    "FC031", "high", line,
+                    "Meta-learner fitted on in-sample predictions",
+                    self.snippet(line),
+                    "Generate meta-features out-of-fold with cross_val_predict.",
+                )
+
+            # FC033: future-horizon label without purge gap.
+            if name == "TimeSeriesSplit":
+                gap = _keyword(call, "gap")
+                horizon = re.search(r"shift\(\s*-\d+", self.source)
+                if horizon and (gap is None or (isinstance(gap, ast.Constant) and gap.value == 0)):
+                    self.add(
+                        "FC033", "medium", line,
+                        "Future-horizon label but TimeSeriesSplit has no purge gap",
+                        self.snippet(line),
+                        "Set gap= to the label horizon so training labels do "
+                        "not overlap the test period.",
                     )
 
             # FC007: choosing threshold / operating point on the test set.

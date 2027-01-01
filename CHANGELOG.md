@@ -3,6 +3,21 @@
 All notable changes to FutureCut are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com); versions follow SemVer.
 
+## [0.4.0] - 2027-01-01
+### Added
+- Rules FC021–FC033 from the leakage-taxonomy literature: expanding stats
+  including the current row, preprocessing before cross-validation,
+  train-set scoring, global outlier clipping, vectorizer before split,
+  duplication oversampling, Keras validation_split, feature built from
+  target, shuffled KFold ignoring groups/time, train+test concatenation,
+  stacking on in-sample predictions, post-outcome feature names, label
+  horizon without purge gap. Data checks DC008/DC009 (constant/ID-like,
+  duplicated columns). Total: 33 code rules + 9 data checks.
+- `futurecut init` scaffolding, LSP server (`futurecut lsp`), Dockerfile,
+  per-rule severity overrides in `[tool.futurecut.severity]`, MCP
+  `server.json` for the official MCP Registry.
+- Scan study of public signal-ML repos (docs/study.md).
+
 ## [0.3.0] - 2027-01-01
 ### Added
 - `futurecut scan https://github.com/owner/repo` — audit any public repo

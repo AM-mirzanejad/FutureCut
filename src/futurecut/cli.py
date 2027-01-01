@@ -242,6 +242,39 @@ def _filter(findings, select, ignore, exclude):
     return findings
 
 
+def _init(root: Path) -> int:
+    """Write pyproject config snippet, CI workflow and pre-commit config."""
+    created = []
+    workflow = root / ".github" / "workflows" / "futurecut.yml"
+    if not workflow.exists():
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        workflow.write_text(
+            "name: FutureCut leakage audit\n"
+            "on: [push, pull_request]\n"
+            "permissions:\n  contents: read\n"
+            "jobs:\n  futurecut:\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - uses: actions/checkout@v4\n"
+            "      - uses: AM-mirzanejad/FutureCut@v0.4.0\n"
+            "        with:\n          path: .\n          fail-on: high\n",
+            encoding="utf-8")
+        created.append(str(workflow))
+    precommit = root / ".pre-commit-config.yaml"
+    if not precommit.exists():
+        precommit.write_text(
+            "repos:\n  - repo: https://github.com/AM-mirzanejad/FutureCut\n"
+            "    rev: v0.4.0\n    hooks:\n      - id: futurecut\n",
+            encoding="utf-8")
+        created.append(str(precommit))
+    print("FutureCut init:")
+    for path in created:
+        print(f"  created {path}")
+    if not created:
+        print("  everything already in place")
+    print("  add to pyproject.toml if you want config:\n"
+          "    [tool.futurecut]\n    fail-on = \"high\"")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="futurecut",
@@ -284,9 +317,18 @@ def main(argv: list[str] | None = None) -> int:
     p_explain.add_argument("rule")
     sub.add_parser("demo", help="scan a planted leaky pipeline (60-second tour)")
     sub.add_parser("mcp", help="run as an MCP server on stdio for AI agents")
+    sub.add_parser("lsp", help="run as an LSP server on stdio for editors")
+    p_init = sub.add_parser("init", help="scaffold FutureCut config + CI + pre-commit")
+    p_init.add_argument("path", nargs="?", default=".")
 
     args = parser.parse_args(argv)
 
+    if args.command == "lsp":
+        from .lsp import serve as lsp_serve
+
+        return lsp_serve()
+    if args.command == "init":
+        return _init(Path(args.path))
     if args.command == "mcp":
         from .mcp_server import serve
 
@@ -341,6 +383,10 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             findings.extend(scan_path(path))
         findings = _filter(findings, select, ignore, exclude)
+        for f in findings:
+            override = (config.get("severity") or {}).get(f.rule)
+            if override in SEVERITY_ORDER:
+                f.severity = override
         if args.write_baseline:
             Path(args.write_baseline).write_text(
                 json.dumps([_baseline_key(f) for f in findings], indent=2),

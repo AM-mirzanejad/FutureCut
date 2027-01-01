@@ -192,6 +192,48 @@ def check_split(
                     "data this may be real drift: report it, do not hide it.",
             ))
 
+    # DC008: constant or ID-like columns.
+    rows_all = train + test
+    if len(rows_all) >= 20:
+        for col in feature_cols:
+            if col in (group, time):
+                continue
+            values = {(r.get(col) or "").strip() for r in rows_all}
+            if len(values) == 1:
+                findings.append(Finding(
+                    rule="DC008", severity="low", path=label, line=0,
+                    title=f"Column '{col}' is constant",
+                    evidence=f"single value across {len(rows_all)} rows",
+                    fix="Drop constant columns from features.",
+                ))
+            elif len(values) == len(rows_all):
+                findings.append(Finding(
+                    rule="DC008", severity="low", path=label, line=0,
+                    title=f"Column '{col}' is unique per row (ID-like)",
+                    evidence=f"{len(values)} distinct values in {len(rows_all)} rows",
+                    fix="Drop ID-like columns; they encode identity/order, "
+                        "not generalizable signal.",
+                ))
+
+    # DC009: duplicated/correlated feature pairs.
+    numeric_cols = []
+    for col in feature_cols:
+        try:
+            numeric_cols.append((col, [float(r[col]) for r in rows_all]))
+        except (ValueError, TypeError, KeyError):
+            continue
+    for i in range(len(numeric_cols)):
+        for j in range(i + 1, len(numeric_cols)):
+            r = _correlation(numeric_cols[i][1], numeric_cols[j][1])
+            if r is not None and abs(r) >= 0.99:
+                findings.append(Finding(
+                    rule="DC009", severity="low", path=label, line=0,
+                    title=f"Features '{numeric_cols[i][0]}' and "
+                          f"'{numeric_cols[j][0]}' are near-duplicates",
+                    evidence=f"Pearson r = {r:.3f}",
+                    fix="Keep one; verify the survivor exists at prediction time.",
+                ))
+
     # DC004: test period starts before train period ends.
     if time and time in columns:
         train_times = sorted((r.get(time) or "").strip() for r in train if r.get(time))

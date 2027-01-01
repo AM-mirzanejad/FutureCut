@@ -124,6 +124,84 @@ merge_asof with direction='forward' (or nearest) joins each row to a future reco
 
 **Fix:** Use direction='backward' so features only join data that existed at prediction time.
 
+## FC021 — expanding-stats-include-current-row [medium]
+
+Expanding-window statistics include the current row; if the label is derived from the current value, the feature peeks at it.
+
+**Fix:** Shift by one: df['x'].expanding().mean().shift(1), or use a trailing window ending yesterday.
+
+## FC022 — preprocessing-before-cross-validation [high]
+
+Preprocessing/resampling fitted on the full dataset before cross_val_score/GridSearchCV, so every fold's validation rows influenced the transform.
+
+**Fix:** Put preprocessing inside a Pipeline and pass the pipeline to CV/search.
+
+## FC023 — evaluated-on-training-data [medium]
+
+Model scored on its own training data; the number measures memorization, not generalization.
+
+**Fix:** Report held-out or cross-validated scores; train score is only a sanity check.
+
+## FC024 — global-outlier-rejection-before-split [medium]
+
+Outlier clipping/rejection thresholds computed from all rows before the split (quantile clip, z-score filter).
+
+**Fix:** Compute clipping bounds on train only and apply them to test.
+
+## FC025 — vectorizer-before-split [high]
+
+Text vectorizer (TF-IDF/count) fitted before the split; vocabulary and IDF saw held-out documents.
+
+**Fix:** Fit the vectorizer inside a Pipeline on train only.
+
+## FC026 — oversampling-by-duplication-before-split [high]
+
+Minority rows duplicated by concat/sample before the split, so identical copies land on both sides.
+
+**Fix:** Split first; oversample the training fold only.
+
+## FC027 — validation-split-shuffles-time [medium]
+
+Keras validation_split takes the LAST rows before shuffling; with time-ordered or class-ordered data the validation set is unrepresentative, and with shuffle it leaks future into training.
+
+**Fix:** Pass an explicit, time- or group-aware validation set.
+
+## FC028 — feature-built-from-target [high]
+
+A feature column is computed directly from the target/label column.
+
+**Fix:** Remove it: at prediction time the label does not exist.
+
+## FC029 — shuffled-kfold-ignoring-groups-or-time [high]
+
+KFold/StratifiedKFold with shuffling while entity ids or timestamps are present and no groups= is passed; CV folds share entities / future rows.
+
+**Fix:** Use StratifiedGroupKFold/GroupKFold with groups=, or TimeSeriesSplit for time-ordered data.
+
+## FC030 — train-test-concatenated-for-feature-engineering [high]
+
+Train and test concatenated before feature engineering/encoding; held-out rows shape the features.
+
+**Fix:** Engineer features on train only; map/apply to test.
+
+## FC031 — stacking-on-in-sample-predictions [high]
+
+Meta-learner fitted on base models' in-sample predictions instead of out-of-fold predictions.
+
+**Fix:** Generate meta-features with cross_val_predict (out-of-fold).
+
+## FC032 — post-outcome-feature-name [medium]
+
+Feature list contains post-outcome names (discharge_*, outcome, future_*, readmitted, length_of_stay...). Prove each exists at prediction time.
+
+**Fix:** Drop post-outcome columns, or document that they are known at decision time.
+
+## FC033 — label-horizon-without-purge [medium]
+
+Label built from a future horizon (shift(-h)) but the split/CV has no purge gap, so training labels overlap the test period.
+
+**Fix:** Use TimeSeriesSplit(gap=h) or purge horizon-overlapping rows at the boundary.
+
 ## DC001 — identical-rows-in-split [high]
 
 Identical rows appear in both train and test CSVs.
@@ -165,3 +243,15 @@ Identical feature rows carry different target values across the split.
 A numeric column's distribution differs strongly between train and test (PSI >= 0.25).
 
 **Fix:** Check whether the split is representative; for time data this may be real drift — report it, do not hide it.
+
+## DC008 — constant-or-id-like-column [low]
+
+A column is constant or unique per row (ID-like); it cannot generalize and may encode row order/entity identity.
+
+**Fix:** Drop constant and ID-like columns from features.
+
+## DC009 — duplicated-correlated-features [low]
+
+Two feature columns are near-perfectly correlated (|r| >= 0.99): one is likely derived from the other, possibly after the outcome.
+
+**Fix:** Keep one; verify the survivor exists at prediction time.

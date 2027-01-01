@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.AM-mirzanejad/futurecut",
+  "description": "Causality-first data-leakage audit for signal and ML code: scan_code, scan_path, explain_rule.",
+  "repository": {
+    "url": "https://github.com/AM-mirzanejad/FutureCut",
+    "source": "github"
+  },
+  "version": "0.4.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "futurecut",
+      "version": "0.4.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" }
+      ]
+    }
+  ]
+}
