@@ -12,7 +12,7 @@ with a causality-first focus on signal and time-series pipelines, where the
 most dangerous leak is invisible: your features quietly used samples from
 *after* the decision time.
 
-It ships as four things in one repo:
+It ships as one audit engine with every surface ML people actually use:
 
 1. **A CLI** — zero dependencies, never executes your code, CI-ready exit codes.
 2. **An Agent Skill** — teach Claude Code / Codex / Cursor to find the leak,
@@ -20,6 +20,12 @@ It ships as four things in one repo:
 3. **A GitHub Action** — fail the PR that introduces leakage, with inline
    annotations or SARIF in the Security tab.
 4. **A pre-commit hook** — catch the leak before it is committed.
+5. **An MCP server** (`futurecut mcp`) — any MCP-capable agent can call it.
+6. **A web playground** — paste a pipeline, get findings, nothing uploaded:
+   [am-mirzanejad.github.io/FutureCut](https://am-mirzanejad.github.io/FutureCut/)
+7. **pytest + Jupyter integrations** — `assert_no_leakage()` in your test
+   suite, `%%futurecut` in your notebook, and a VS Code extension in
+   [`vscode/`](vscode/).
 
 ## 60-second tour
 
@@ -27,6 +33,8 @@ It ships as four things in one repo:
 pip install git+https://github.com/AM-mirzanejad/FutureCut
 futurecut demo          # scan a planted leaky pipeline
 futurecut scan .        # scan your repo
+futurecut scan https://github.com/owner/repo   # scan any public repo, no clone
+futurecut scan . --fix  # conservative autofixes for mechanical leaks
 ```
 
 ```text
@@ -75,14 +83,19 @@ catch exactly this class of leak, plus the classic ones.
 |---|---|
 | CLI | `pip install git+https://github.com/AM-mirzanejad/FutureCut` |
 | Agent Skill | `npx skills add AM-mirzanejad/FutureCut` |
-| GitHub Action | `uses: AM-mirzanejad/FutureCut@v0.2.0` |
+| GitHub Action | `uses: AM-mirzanejad/FutureCut@v0.3.0` |
 | pre-commit | see snippet below |
+| MCP server | `futurecut mcp` (stdio) — tools: scan_code, scan_path, explain_rule |
+| pytest | `from futurecut.testing import assert_no_leakage` |
+| Jupyter | `%load_ext futurecut.magic` then `%%futurecut` |
+| VS Code | extension in [`vscode/`](vscode/) — inline diagnostics on save |
+| Playground | [am-mirzanejad.github.io/FutureCut](https://am-mirzanejad.github.io/FutureCut/) |
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/AM-mirzanejad/FutureCut
-    rev: v0.2.0
+    rev: v0.3.0
     hooks:
       - id: futurecut
 ```
@@ -101,7 +114,7 @@ permissions:
   security-events: write   # only if you upload SARIF
 steps:
   - uses: actions/checkout@v4
-  - uses: AM-mirzanejad/FutureCut@v0.2.0
+  - uses: AM-mirzanejad/FutureCut@v0.3.0
     with:
       path: .
       fail-on: high
@@ -200,7 +213,8 @@ That is a bug we want: open a false-positive issue with a minimal snippet.
 ## Roadmap
 
 - [ ] PyPI release (`pip install futurecut`, `uvx futurecut scan .`)
-- [ ] Conservative `--fix` for mechanical cases
+- [x] Conservative `--fix` for mechanical cases
+- [ ] VS Code Marketplace + GitHub Action Marketplace listings
 - [ ] Scan study: causality-leak rate across public signal/time-series repos
 - [ ] More rules from false-positive/missed-leak reports
 

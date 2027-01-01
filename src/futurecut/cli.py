@@ -14,6 +14,8 @@ from . import __version__
 from .data_checks import check_split
 from .findings import SEVERITY_ORDER, Finding
 from .rules import RULES
+from .fix import fix_path
+from .remote import is_remote, scan_remote
 from .scanner import scan_path
 
 ICON = {"high": "✗", "medium": "!", "low": "·"}
@@ -262,6 +264,11 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("paths", nargs="+", help="files or directories")
     common(p_scan)
     p_scan.add_argument("--baseline", help="JSON baseline of known findings to suppress")
+    p_scan.add_argument("--fix", action="store_true",
+                        help="apply conservative autofixes (centered rolling, "
+                             "backward fill, merge_asof direction)")
+    p_scan.add_argument("--dry-run", action="store_true",
+                        help="with --fix: show what would change, write nothing")
     p_scan.add_argument("--write-baseline", help="write current findings as a baseline JSON")
 
     p_data = sub.add_parser("data", help="check a train/test CSV split")
@@ -276,9 +283,14 @@ def main(argv: list[str] | None = None) -> int:
     p_explain = sub.add_parser("explain", help="explain one rule, e.g. FC001")
     p_explain.add_argument("rule")
     sub.add_parser("demo", help="scan a planted leaky pipeline (60-second tour)")
+    sub.add_parser("mcp", help="run as an MCP server on stdio for AI agents")
 
     args = parser.parse_args(argv)
 
+    if args.command == "mcp":
+        from .mcp_server import serve
+
+        return serve()
     if args.command == "rules":
         for rule_id, meta in RULES.items():
             print(f"{rule_id}  [{meta['severity']}]  {meta['name']}")
@@ -311,8 +323,18 @@ def main(argv: list[str] | None = None) -> int:
     fail_on = args.fail_on or config.get("fail-on", "high")
 
     if args.command == "scan":
+        if args.fix:
+            for raw in args.paths:
+                for file, applied in fix_path(Path(raw), dry_run=args.dry_run):
+                    verb = "would fix" if args.dry_run else "fixed"
+                    print(f"{verb} {', '.join(applied)} in {file}")
+            if args.dry_run:
+                return 0
         findings: list[Finding] = []
         for raw in args.paths:
+            if is_remote(raw):
+                findings.extend(scan_remote(raw))
+                continue
             path = Path(raw)
             if not path.exists():
                 print(f"futurecut: no such path: {raw}", file=sys.stderr)

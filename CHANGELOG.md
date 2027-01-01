@@ -3,6 +3,19 @@
 All notable changes to FutureCut are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com); versions follow SemVer.
 
+## [0.3.0] - 2027-01-01
+### Added
+- `futurecut scan https://github.com/owner/repo` — audit any public repo
+  (or a .zip) without cloning.
+- `--fix` conservative autofixes (centered rolling, backward fill,
+  merge_asof direction) with `--dry-run`.
+- MCP server (`futurecut mcp`): scan_code / scan_path / explain_rule /
+  list_rules for any MCP-capable agent.
+- pytest plugin + `futurecut.testing.assert_no_leakage`, Jupyter magic
+  (`%%futurecut`), VS Code extension with inline diagnostics.
+- Web playground on GitHub Pages (runs entirely in the browser).
+- Contributor rule recipe and good-first-issue surface.
+
 ## [0.2.0] - 2027-01-01
 ### Added
 - Rules FC012–FC020: whole-recording normalization, augmentation before

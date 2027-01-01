@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "futurecut"
-version = "0.2.0"
+version = "0.3.0"
 description = "Your features saw the future. Cut it out. Causality-first data-leakage audit for signal & ML code."
 readme = "README.md"
 license = { text = "MIT" }
@@ -19,6 +19,9 @@ classifiers = [
 
 [project.scripts]
 futurecut = "futurecut.cli:main"
+
+[project.entry-points."pytest11"]
+futurecut = "futurecut.testing"
 
 [tool.setuptools.packages.find]
 where = ["src"]
