@@ -170,6 +170,7 @@ RULES: dict[str, dict[str, str]] = {
     "FC028": {
         "name": "feature-built-from-target",
         "severity": "high",
+        "confidence": "medium",
         "summary": "A feature column is computed directly from the target/label column.",
         "fix": "Remove it: at prediction time the label does not exist.",
     },
@@ -233,6 +234,7 @@ RULES: dict[str, dict[str, str]] = {
     "FC038": {
         "name": "selection-score-reported",
         "severity": "high",
+        "confidence": "medium",
         "summary": "best_score_/best_value from hyperparameter search reported as the generalization estimate, or the search objective itself uses the test set.",
         "fix": "Nested CV for the estimate, or lock the search and evaluate once on untouched test.",
     },

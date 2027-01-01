@@ -20,7 +20,7 @@ ZERO_PHASE = {"filtfilt", "sosfiltfilt"}
 PREPROCESSORS = {
     "StandardScaler", "MinMaxScaler", "RobustScaler", "MaxAbsScaler",
     "SimpleImputer", "KNNImputer", "PCA", "OneHotEncoder", "OrdinalEncoder",
-    "LabelEncoder", "TargetEncoder", "PolynomialFeatures", "Normalizer",
+    "TargetEncoder", "PolynomialFeatures", "Normalizer",
     "QuantileTransformer", "PowerTransformer", "FunctionTransformer",
 }
 RESAMPLERS = {
@@ -38,6 +38,14 @@ GROUP_HINTS = (
     "record_id", "stay_id", "admission_id",
 )
 TIME_HINTS = ("timestamp", "datetime", "event_time", "recorded_at", "date")
+
+
+def _hint_in(hints, text: str):
+    """Word-boundary hint match: 'date' must not match validate/update."""
+    for h in hints:
+        if re.search(r"(?<![a-z])" + re.escape(h) + r"(?![a-z])", text):
+            return h
+    return None
 IGNORE_RE = re.compile(r"futurecut:\s*ignore\s+([A-Z]{2}\d{3})")
 SMOOTHERS = {"savgol_filter", "medfilt", "wiener", "gaussian_filter1d", "uniform_filter1d"}
 SPATIAL = {"ICA", "FastICA", "CSP", "XDAWN", "xDAWN", "ERPCovariances", "TangentSpace"}
@@ -180,7 +188,10 @@ class _FileScan:
                 rhs = ast.dump(node.value)
                 if re.search(r"'(label|target|y_true|outcome)'", rhs) \
                         and not re.search(r"'(label|target|y_true|outcome)'",
-                                          ast.dump(node.targets[0])):
+                                          ast.dump(node.targets[0])) \
+                        and not re.search(
+                            r"metric|loss|score|eval|stim|marker|event",
+                            ast.dump(node.targets[0]).lower()):
                     self.add(
                         "FC028", "high", node.lineno,
                         "Feature column computed from the target column",
@@ -329,14 +340,20 @@ class _FileScan:
                 )
 
             # FC009: fitting on test data, or refitting on full X after split.
-            if name == "fit" and any("test" in a.lower() for a in args):
+            positional = _arg_names(call)
+            if name == "fit" and any(
+                    re.search(r"(?<![a-z])test(?![a-z])|_test$|^test_", a.lower())
+                    and "test_input" not in a.lower()
+                    and "test_case" not in a.lower()
+                    for a in positional):
                 self.add(
                     "FC009", "high", line,
                     "Model/transformer fitted on test data",
                     self.snippet(line),
                     "Fit on train, transform/predict test. Never the other way round.",
                 )
-            elif fit_like and kind and any("test" in a.lower() for a in args):
+            elif fit_like and kind and any(
+                    re.search(r"_test$|^test_", a.lower()) for a in positional):
                 self.add(
                     "FC009", "high", line,
                     "Transformer fitted on test data",
@@ -348,7 +365,7 @@ class _FileScan:
             if name == "train_test_split":
                 has_groups = _keyword(call, "groups") is not None
                 shuffle_off = _is_false(_keyword(call, "shuffle"))
-                group_hint = next((h for h in GROUP_HINTS if h in lower), None)
+                group_hint = _hint_in(GROUP_HINTS, lower)
                 if group_hint and not has_groups and not shuffle_off:
                     self.add(
                         "FC006", "high", line,
@@ -358,7 +375,7 @@ class _FileScan:
                         "measures recognition, not generalization. Use "
                         "GroupShuffleSplit / StratifiedGroupKFold with groups=.",
                     )
-                time_hint = next((h for h in TIME_HINTS if h in lower), None)
+                time_hint = _hint_in(TIME_HINTS, lower)
                 if time_hint and not shuffle_off and not group_hint:
                     self.add(
                         "FC010", "medium", line,
@@ -562,7 +579,7 @@ class _FileScan:
 
             # FC029: shuffled KFold ignoring groups/time.
             if name in ("KFold", "StratifiedKFold") and _is_true(_keyword(call, "shuffle")):
-                hint = next((h for h in GROUP_HINTS + TIME_HINTS if h in lower), None)
+                hint = _hint_in(GROUP_HINTS + TIME_HINTS, lower)
                 if hint:
                     self.add(
                         "FC029", "high", line,
@@ -585,7 +602,10 @@ class _FileScan:
 
             # FC031: stacking meta-learner on in-sample predictions.
             if name == "fit" and "predict(" in self.snippet(line) \
-                    and any("train" in a.lower() for a in args):
+                    and any("train" in a.lower() for a in args) \
+                    and not self.snippet(line).split(".fit(")[0].rstrip().endswith(")") \
+                    and any(h in _receiver_name(call).lower()
+                            for h in ("meta", "stack", "blend", "level2")):
                 self.add(
                     "FC031", "high", line,
                     "Meta-learner fitted on in-sample predictions",
@@ -607,9 +627,10 @@ class _FileScan:
                     )
 
             # FC007: choosing threshold / operating point on the test set.
-            if name in ("roc_curve", "precision_recall_curve", "roc_auc_score") and any(
+            if name in ("roc_curve", "precision_recall_curve") and any(
                 "test" in a.lower() for a in args
-            ) and name != "roc_auc_score":
+            ) and re.search(r"threshold|\bthr\b|argmax|best.*cut|optimal",
+                            self.source, re.I):
                 self.add(
                     "FC007", "high", line,
                     "Operating point derived from the test set",
@@ -857,7 +878,10 @@ class _FileScan:
         # FC038 selection score reported / objective on test
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and node.attr in (
-                    "best_score_", "best_value"):
+                    "best_score_", "best_value") and re.search(
+                    r"print|return|report|score\s*=|accuracy|final",
+                    self.snippet(node.lineno)) and "assert" not in \
+                    self.snippet(node.lineno):
                 self.add("FC038", "high", node.lineno,
                          f"{node.attr} is a selection score, not a "
                          "generalization estimate",
@@ -879,7 +903,19 @@ class _FileScan:
 
 def scan_source(path: str, source: str,
                 known_wrappers: set[str] | None = None) -> list[Finding]:
-    return _FileScan(path, source, known_wrappers=known_wrappers).run()
+    findings = _FileScan(path, source, known_wrappers=known_wrappers).run()
+    seen, unique = set(), []
+    in_tests = "/tests/" in path or "/test_" in path or path.endswith("_test.py")
+    for f in findings:
+        key = (f.rule, f.path, f.line, f.evidence)
+        if key in seen:
+            continue
+        seen.add(key)
+        if in_tests and f.severity == "high":
+            f.severity = "medium"
+            f.title += " (in test code)"
+        unique.append(f)
+    return unique
 
 
 def scan_notebook(path: Path) -> list[Finding]:
@@ -894,7 +930,9 @@ def scan_notebook(path: Path) -> list[Finding]:
     cells = nb.get("cells", [])
     if not isinstance(cells, list):
         return findings
-    for cell in cells:
+    parts, cell_starts = [], []
+    line_no = 1
+    for idx, cell in enumerate(cells):
         if not isinstance(cell, dict) or cell.get("cell_type") != "code":
             continue
         count = cell.get("execution_count")
@@ -907,12 +945,19 @@ def scan_notebook(path: Path) -> list[Finding]:
             source = "".join(s for s in raw_source if isinstance(s, str))
         else:
             source = ""
-        # Drop IPython magics / shell lines so ast can parse the rest.
         cleaned = "\n".join(
             "" if ln.lstrip().startswith(("%", "!")) else ln
             for ln in source.splitlines()
         )
-        findings.extend(scan_source(str(path), cleaned))
+        cell_starts.append((line_no, idx))
+        parts.append(cleaned)
+        line_no += cleaned.count("\n") + 2
+    program = "\n\n".join(parts)
+    for f in scan_source(str(path), program):
+        cell_idx = max((i for start, i in cell_starts if start <= f.line),
+                       default=0)
+        f.evidence = f"[cell {cell_idx}] " + f.evidence
+        findings.append(f)
     if counts != sorted(counts):
         findings.append(Finding(
             rule="FC011", severity="medium", path=str(path), line=0,
@@ -930,12 +975,14 @@ def scan_path(path: Path) -> list[Finding]:
             return scan_source(str(path), path.read_text(encoding="utf-8", errors="replace"))
         if path.suffix == ".ipynb":
             return scan_notebook(path)
+        if path.suffix == ".md":
+            return scan_markdown(path)
         return []
     findings: list[Finding] = []
     skip = {".git", ".venv", "venv", "__pycache__", "node_modules", ".tox"}
     files = [c for c in sorted(path.rglob("*"))
              if not any(part in skip for part in c.parts)
-             and c.is_file() and c.suffix in (".py", ".ipynb")]
+             and c.is_file() and c.suffix in (".py", ".ipynb", ".md")]
     # Cross-file pass: helpers defined anywhere in the project that hide
     # a leak primitive are known wrappers in every other file.
     wrappers: set[str] = set()
@@ -955,6 +1002,23 @@ def scan_path(path: Path) -> list[Finding]:
             findings.extend(scan_source(
                 str(child), text, known_wrappers=wrappers,
             ))
-        else:
+        elif child.suffix == ".ipynb":
             findings.extend(scan_notebook(child))
+        else:
+            findings.extend(scan_markdown(child))
+    return findings
+
+
+def scan_markdown(path: Path) -> list[Finding]:
+    """Scan fenced ```python blocks in Markdown tutorials."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    findings: list[Finding] = []
+    for match in re.finditer(r"```(?:python|py)\n(.*?)```", text, re.S):
+        offset = text[:match.start(1)].count("\n")
+        for f in scan_source(str(path), match.group(1)):
+            f.line += offset
+            findings.append(f)
     return findings
