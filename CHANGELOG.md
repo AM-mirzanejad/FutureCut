@@ -3,6 +3,10 @@
 All notable changes to FutureCut are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com); versions follow SemVer.
 
+## [0.4.2] - 2027-01-01
+### Added
+- MCP Registry ownership marker and publishing workflow.
+
 ## [0.4.1] - 2027-01-01
 ### Added
 - First PyPI release via trusted publishing: `pip install futurecut`.
